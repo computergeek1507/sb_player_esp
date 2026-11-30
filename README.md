@@ -13,7 +13,7 @@ Rolling builds of `main`, updated automatically by GitHub Actions on every push:
 
 - **FSEQ v2 playback** — reads uncompressed sequences from SD card, frame-accurate timing via FreeRTOS tasks
 - **E1.31 (sACN) output** — up to 8 outputs, unicast or multicast, configurable universe/channel mapping
-- **DDP output** — up to 8 outputs with per-output channel mapping
+- **DDP output** — up to 8 outputs with per-output channel mapping; standard DDP v1 header (offset in bytes 4-7, length in 8-9), offsets counted from the start of the sequence ("keep channel numbers")
 - **Audio playback** — WAV and MP3 via I2S DAC (PCM5102A / UDA1334A), auto-matched from sequence media field
 - **MultiSync** — master mode to keep secondary players frame-synced
 - **Scheduler** — time-windowed autoplay with named playlists; repeat and shuffle support
@@ -193,6 +193,7 @@ All pins are configurable via the web UI.
 | `/schedule.html` | Time-based schedule editor |
 | `/ota.html` | OTA firmware update |
 | `/api/status` | JSON playback status (also pushed via WebSocket `/ws`) |
+| `/api/files?path=...` | POST one file (multipart) to the SD card: `/sequences/*.fseq` `.wav` `.mp3`, `/playlists/*.json`, `/schedule.json`, `/outputs.json`. Written to `<path>.part` and swapped in when complete; POST `/api/reboot` afterwards. Used by SB Show Builder's *Upload to devices* |
 
 ## License
 

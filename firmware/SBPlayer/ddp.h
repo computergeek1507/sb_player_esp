@@ -45,17 +45,20 @@ private:
     uint8_t   _seqNum = 1;
 
     void _sendChunk(const uint8_t *data, uint32_t offset, uint16_t len, bool push) {
+        // Standard DDP v1 header, as xLights and FPP send it:
+        // flags, sequence, data type, destination id, offset (BE32), length (BE16).
         uint8_t hdr[10];
-        hdr[0] = push ? 0x41 : 0x01;
-        hdr[1] = _seqNum;
-        hdr[2] = 0x00;
-        hdr[3] = 0x01;   // RGB
-        hdr[4] = 0x00;
-        hdr[5] = 0x01;
-        hdr[6] = (offset >> 24) & 0xFF;
-        hdr[7] = (offset >> 16) & 0xFF;
-        hdr[8] = (offset >>  8) & 0xFF;
-        hdr[9] =  offset        & 0xFF;
+        hdr[0] = push ? 0x41 : 0x40;   // version 1, PUSH on the frame's last packet
+        hdr[1] = _seqNum & 0x0F;       // 1-15; 0 means "not used"
+        if (!hdr[1]) hdr[1] = 1;
+        hdr[2] = 0x00;                 // data type: undefined (xLights/FPP default)
+        hdr[3] = 0x01;                 // destination: default output device
+        hdr[4] = (offset >> 24) & 0xFF;
+        hdr[5] = (offset >> 16) & 0xFF;
+        hdr[6] = (offset >>  8) & 0xFF;
+        hdr[7] =  offset        & 0xFF;
+        hdr[8] = (len >> 8) & 0xFF;
+        hdr[9] =  len       & 0xFF;
 
         _udp.beginPacket(_dest, DDP_PORT);
         _udp.write(hdr, sizeof(hdr));
