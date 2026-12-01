@@ -277,6 +277,59 @@ public:
             gRebootPending = true;
         });
 
+        // ── Files: write one file to the SD card ──────────────────────────────
+        // POST /api/files?path=/sequences/show.fseq  (multipart, one file)
+        // Lets tools (SB Show Builder) update a show over the network. Allowed:
+        //   /sequences/<name>.fseq|.wav|.mp3   /playlists/<name>.json
+        //   /schedule.json   /outputs.json (imported at the next boot)
+        // Written to <path>.part, then swapped in when complete. Reboot
+        // afterwards (POST /api/reboot) so outputs and the schedule are re-read.
+        _server.on("/api/files", HTTP_POST,
+            [this](AsyncWebServerRequest *req){
+                if (_upFailed || _upPath.isEmpty()) {
+                    req->send(400, "application/json",
+                              _upPath.isEmpty() ? "{\"error\":\"bad path\"}" : "{\"error\":\"write failed\"}");
+                    return;
+                }
+                String part = _upPath + ".part";
+                if (SD.exists(_upPath) && !SD.remove(_upPath)) {
+                    SD.remove(part);
+                    req->send(500, "application/json", "{\"error\":\"could not replace file (in use?)\"}");
+                    return;
+                }
+                if (!SD.rename(part, _upPath)) {
+                    req->send(500, "application/json", "{\"error\":\"rename failed\"}");
+                    return;
+                }
+                Serial.printf("[WebUI] wrote %s\n", _upPath.c_str());
+                _upPath = "";
+                req->send(200, "application/json", "{\"ok\":true}");
+            },
+            [this](AsyncWebServerRequest *req, const String &filename,
+                   size_t index, uint8_t *data, size_t len, bool final){
+                if (index == 0) {
+                    if (_upFile) _upFile.close();
+                    _upFailed = false;
+                    _upPath = req->hasParam("path") ? req->getParam("path")->value() : "";
+                    if (!_allowedUploadPath(_upPath)) { _upPath = ""; _upFailed = true; return; }
+                    int slash = _upPath.lastIndexOf('/');
+                    if (slash > 0) {
+                        String dir = _upPath.substring(0, slash);
+                        if (!SD.exists(dir)) SD.mkdir(dir);
+                    }
+                    _upFile = SD.open(_upPath + ".part", FILE_WRITE);
+                    if (!_upFile) { _upFailed = true; return; }
+                }
+                if (_upFailed || !_upFile) return;
+                if (len && _upFile.write(data, len) != len) {
+                    _upFailed = true;
+                    _upFile.close();
+                    SD.remove(_upPath + ".part");
+                    return;
+                }
+                if (final) _upFile.close();
+            });
+
         // ── OTA: firmware upload ───────────────────────────────────────────────
         _server.on("/update", HTTP_POST,
             [](AsyncWebServerRequest *req){
@@ -372,6 +425,30 @@ public:
     void cleanupWs() { if (_ws) _ws->cleanupClients(); }
 
 private:
+    File   _upFile;
+    String _upPath;
+    bool   _upFailed = false;
+
+    static bool _safeUploadName(const String &s) {
+        if (s.isEmpty() || s.length() > 100) return false;
+        for (size_t i = 0; i < s.length(); i++) {
+            char c = s[i];
+            if (!(isalnum((unsigned char)c) || c == '_' || c == '-' || c == ' ' || c == '.'))
+                return false;
+        }
+        return s.indexOf("..") < 0;
+    }
+
+    static bool _allowedUploadPath(const String &p) {
+        if (p == "/schedule.json" || p == "/outputs.json") return true;
+        if (p.startsWith("/sequences/") &&
+            (p.endsWith(".fseq") || p.endsWith(".wav") || p.endsWith(".mp3")))
+            return _safeUploadName(p.substring(11));
+        if (p.startsWith("/playlists/") && p.endsWith(".json"))
+            return _safeUploadName(p.substring(11));
+        return false;
+    }
+
     AsyncWebServer  _server{80};
     AsyncWebSocket *_ws      = nullptr;
     Config         *_cfg     = nullptr;
