@@ -19,7 +19,7 @@ Rolling builds of `main`, updated automatically by GitHub Actions on every push:
 - **Scheduler** — time-windowed autoplay with named playlists; repeat and shuffle support
 - **Wired Ethernet** — DHCP or static IP; NTP time sync
 - **WiFi AP** — always-on access point for configuration (`SB-Player` / `sbplayer` by default)
-- **Web UI** — browser-based management for config, outputs, sequences, playlists, schedule, and OTA firmware updates
+- **Web UI** — browser-based management for config, outputs, sequences, playlists, schedule, the SD card (file details, delete, FAT32 format), and OTA firmware updates
 - **OLED status display** — 128×64 SSD1306 shows IP, current sequence, frame progress, FPS, and audio state
 - **RTC support** — DS3231, DS1307, or PCF8523 for accurate scheduling without NTP; NTP writes back to RTC on first sync
 
@@ -70,7 +70,7 @@ Production files for JLCPCB are in `hardware/jlcpcb/`.
 
 ## Firmware Setup
 
-**Board**: `esp32:esp32:esp32p4` (Arduino ESP32 core 3.x)
+**Board**: `esp32:esp32:esp32p4`, Partition Scheme **Minimal SPIFFS** (`PartitionScheme=min_spiffs`), Arduino ESP32 core 3.x. The firmware no longer fits the default scheme's 1.25 MB app slots; `firmware/SBPlayer/partitions.csv` holds the same layout (two 1.9 MB app slots, 128 KB LittleFS).
 
 **Required libraries** (install via Arduino Library Manager or clone into `~/Arduino/libraries`):
 - ESP Async WebServer (ESP32Async) and Async TCP
@@ -80,13 +80,15 @@ Production files for JLCPCB are in `hardware/jlcpcb/`.
 - Adafruit SSD1306
 - RTClib
 
-The GitHub Actions workflow `.github/workflows/firmware.yml` builds the firmware with arduino-cli (ESP32 core 3.3.8, default partition scheme) and a `littlefs.bin` of the web pages; both are attached to each run as the `SBPlayer-firmware` download.
+The GitHub Actions workflow `.github/workflows/firmware.yml` builds the firmware with arduino-cli (ESP32 core 3.3.8, Minimal SPIFFS partition scheme) and a `littlefs.bin` of the web pages; both are attached to each run as the `SBPlayer-firmware` download.
 
 **Build and flash**:
 1. Open `firmware/SBPlayer/SBPlayer.ino` in Arduino IDE
-2. Select board `ESP32P4 Dev Module` and your port
+2. Select board `ESP32P4 Dev Module`, **Tools → Partition Scheme → Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**, and your port
 3. Flash the sketch
 4. Flash the LittleFS filesystem image (`littlefs.bin`) using the ESP32 LittleFS upload tool — this deploys the web UI pages
+
+**Boards flashed before the partition change** need one full USB flash of `SBPlayer.ino.merged.bin` (then `littlefs.bin`): the partition table can't be changed by an OTA or SD-card update, and a new `firmware.bin` won't fit the old 1.25 MB slot (the update fails and the old firmware keeps running). The LittleFS area moves, so settings saved on the device (`config.json`, outputs) are reset — re-enter them, or put `outputs.json` on the card to import it again.
 
 ## SD Card Layout
 
@@ -98,6 +100,8 @@ firmware.bin     Optional firmware update (SBPlayer.ino.bin), installed at boot
 littlefs.bin     Optional web pages update (LittleFS image), installed at boot
 update.log       Result of each update the player installed from the card
 ```
+
+The card must be **FAT32** (or FAT16): exFAT, which most cards over 32 GB ship with, is not supported. The **SD Card** page (`/sd.html`) says when a card isn't FAT32 and can format it.
 
 **Updating from the SD card** — at boot the player flashes `/littlefs.bin` and then `/firmware.bin` if they are on the card, renames each to `*.installed.bin` (or `*.failed.bin`, so a bad file is only tried once), appends the result to `/update.log` and restarts. `config.json` and `outputs.json` are kept across a web pages update. Use `SBPlayer.ino.bin`, not `SBPlayer.ino.merged.bin` (the merged image is for a full USB flash). The SB Card Builder's *Player update* tab, or `--firmware` / `--littlefs` on the command line, checks the files and copies them to the card. Updates can also be uploaded over the network from `/ota.html`.
 
@@ -191,9 +195,13 @@ All pins are configurable via the web UI.
 | `/sequences.html` | Browse and play sequences from SD |
 | `/playlists.html` | Manage playlists |
 | `/schedule.html` | Time-based schedule editor |
+| `/sd.html` | SD card: space, every file with sequence details (length, frames, FPS, channels, audio, why a sequence won't play), delete, FAT32 format |
 | `/ota.html` | OTA firmware update |
 | `/api/status` | JSON playback status (also pushed via WebSocket `/ws`) |
 | `/api/files?path=...` | POST one file (multipart) to the SD card: `/sequences/*.fseq` `.wav` `.mp3`, `/playlists/*.json`, `/schedule.json`, `/outputs.json`. Written to `<path>.part` and swapped in when complete; POST `/api/reboot` afterwards. Used by SB Show Builder's *Upload to devices* |
+| `/api/sd/files` | GET card state (`ok` / `no card` / `unformatted`), space, and the files in the root and each folder one level down, with FSEQ details |
+| `/api/sd/delete?path=...` | POST: delete one file (root or one folder down). If it's the playing sequence or its audio, playback stops first and the playlist moves on |
+| `/api/sd/format?confirm=yes` | POST: erase the card and format it FAT32 (32 KB clusters). Runs in the background; `/api/status` → `sd_format`: `running` → `ok` / `failed` |
 
 ## License
 

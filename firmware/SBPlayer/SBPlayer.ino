@@ -23,6 +23,10 @@ PlaybackStatus gStatus;
 PlayCommand    gPlayCmd;
 volatile bool  gPlayCmdPending = false;
 volatile bool  gRebootPending  = false;
+volatile uint8_t gSdState        = SD_NO_CARD;
+volatile uint8_t gSdFormatState  = SDFMT_IDLE;
+char             gSdDeletePath[160] = {0};
+volatile bool    gSdDeletePending = false;
 
 // ── Subsystem objects ─────────────────────────────────────────────────────────
 static Config      cfg;
@@ -111,7 +115,8 @@ static void _startNetworkServices() {
 static uint8_t *frameBuf   = nullptr;
 static uint32_t frameBufSz = 0;
 
-static void playSequence(const char *path) {
+// Returns false if the sequence could not be opened.
+static bool playSequence(const char *path) {
     xSemaphoreTake(fseqMutex, portMAX_DELAY);
     fseq.close();
     char fullPath[140];
@@ -119,7 +124,7 @@ static void playSequence(const char *path) {
     if (!fseq.open(fullPath)) {
         Serial.printf("[FSEQ] Failed to open: %s\n", fullPath);
         xSemaphoreGive(fseqMutex);
-        return;
+        return false;
     }
     if (fseq.channelCount > frameBufSz) {
         free(frameBuf);
@@ -144,6 +149,7 @@ static void playSequence(const char *path) {
     if (cfg.multisyncEnabled) msync.sendOpen(path);
     Serial.printf("[Play] %s  ch=%lu  frames=%lu  step=%dms\n",
                   path, fseq.channelCount, fseq.frameCount, fseq.stepTimeMs);
+    return true;
 }
 
 static void stopPlayback() {
@@ -169,7 +175,15 @@ static void playbackTask(void *) {
         if (gPlayCmdPending) {
             gPlayCmdPending = false;
             if (gPlayCmd.stop)        stopPlayback();
-            else if (gPlayCmd.file[0]) { stopPlayback(); playSequence(gPlayCmd.file); }
+            else if (gPlayCmd.file[0]) {
+                stopPlayback();
+                // Missing or unplayable (e.g. deleted from the card): tell loop()
+                // so a playlist moves on to its next entry instead of stalling.
+                if (!playSequence(gPlayCmd.file)) {
+                    uint8_t failed = 2;
+                    xQueueSend(seqDoneQueue, &failed, 0);
+                }
+            }
         }
 
         if (!gStatus.playing) {
@@ -250,8 +264,10 @@ void setup() {
     Serial.printf("[Config] Hostname: %s  E1.31 outputs: %d  DDP outputs: %d\n",
                   cfg.hostname, outputs.e131Count, outputs.ddpCount);
 
-    if (!SD.begin()) Serial.println("[SD] Mount failed — check card");
-    else             Serial.printf("[SD] %.1f MB\n", SD.totalBytes() / 1048576.0);
+    if (sdMount()) Serial.printf("[SD] %.1f MB\n", SD.totalBytes() / 1048576.0);
+    else if (gSdState == SD_UNFORMATTED)
+        Serial.println("[SD] Card has no FAT filesystem (exFAT?) — format it as FAT32 on the SD Card page");
+    else Serial.println("[SD] Mount failed — check card");
 
     // /littlefs.bin and /firmware.bin on the card (written by the card builder) are
     // flashed here; the device restarts if either was installed.
@@ -333,6 +349,54 @@ static bool     bootPlay      = false;   // playing scheduler.bootPlaylist (no c
 static bool     bootChecked   = false;
 static bool     rtcNtpSynced  = false;
 
+// ── SD card work requested by the web UI (format / delete) ───────────────────
+// Runs here, not in the web task: playback must stop first when the file is in
+// use, and a format blocks for up to a minute.
+
+// Stop playback and wait (up to 2 s) for the playback task to close its files.
+static void stopPlaybackAndWait() {
+    gPlayCmd.stop = true;
+    gPlayCmd.file[0] = 0;
+    gPlayCmdPending = true;
+    for (int i = 0; i < 200 && (gPlayCmdPending || gStatus.playing || gStatus.audioPlaying); i++)
+        delay(10);
+}
+
+static String baseName(const char *p) {
+    const char *s = strrchr(p, '/');
+    return String(s ? s + 1 : p);
+}
+
+static void sdPendingWork() {
+    if (gSdFormatState == SDFMT_RUNNING) {
+        stopPlaybackAndWait();
+        scheduledPlay = bootPlay = false;      // the card is about to be empty
+        Serial.println("[SD] Formatting as FAT32...");
+        uint32_t t0 = millis();
+        bool ok = sdFormat();
+        Serial.printf("[SD] Format %s in %lu ms\n", ok ? "done" : "FAILED", (unsigned long)(millis() - t0));
+        gSdFormatState = ok ? SDFMT_OK : SDFMT_FAILED;
+    }
+    if (gSdDeletePending) {
+        String path = gSdDeletePath;
+        String name = baseName(gSdDeletePath);
+        // The playing sequence is /sequences/<seqFile>; its audio file name is
+        // in audioFile. FatFs must not delete an open file.
+        bool inUse = gStatus.playing &&
+                     ((path == String("/sequences/") + gStatus.seqFile) ||
+                      (gStatus.audioPlaying && name == baseName(gStatus.audioFile)));
+        bool resume = inUse && (scheduledPlay || bootPlay);
+        if (inUse) stopPlaybackAndWait();
+        bool ok = SD.remove(path);
+        Serial.printf("[SD] Delete %s %s\n", path.c_str(), ok ? "done" : "FAILED");
+        gSdDeletePending = false;
+        if (resume) {                          // carry on with the playlist
+            uint8_t d = 1;
+            xQueueSend(seqDoneQueue, &d, 0);
+        }
+    }
+}
+
 // Load the boot playlist and queue its first sequence. Returns false if there is none.
 static bool startBootPlaylist() {
     if (!scheduler.bootPlaylist[0] || !scheduler.loadPlaylist(scheduler.bootPlaylist)) return false;
@@ -358,12 +422,23 @@ void loop() {
         if (!scheduler.checkSchedule()) startBootPlaylist();
     }
 
+    sdPendingWork();
+
+    // done: 1 = a sequence finished, 2 = one failed to open. A whole pass of
+    // failures (every entry missing) stops the playlist instead of spinning.
+    static int failStreak = 0;
     uint8_t done;
     while (xQueueReceive(seqDoneQueue, &done, 0) == pdTRUE) {
+        failStreak = done == 2 ? failStreak + 1 : 0;
         if (scheduledPlay || bootPlay) {
-            const char *next = scheduler.nextSequence();
+            const char *next = failStreak > scheduler.playlistCount ? nullptr
+                                                                    : scheduler.nextSequence();
             if (next) { strlcpy(gPlayCmd.file, next, sizeof(gPlayCmd.file)); gPlayCmd.stop=false; gPlayCmdPending=true; }
-            else       scheduledPlay = bootPlay = false;
+            else {
+                if (failStreak) Serial.println("[Sched] No playable sequence in the playlist - stopped");
+                scheduledPlay = bootPlay = false;
+                failStreak = 0;
+            }
         }
     }
 

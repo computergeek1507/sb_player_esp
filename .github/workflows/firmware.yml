@@ -14,7 +14,7 @@ on:
 
 env:
   ESP32_CORE_VERSION: '3.3.8'   # ESP-IDF 5.5; ESP8266Audio 2.3.0+ needs it (I2S PDM data_fmt)
-  FQBN: esp32:esp32:esp32p4
+  FQBN: esp32:esp32:esp32p4:PartitionScheme=min_spiffs   # 1.9 MB app slots; matches firmware/SBPlayer/partitions.csv
   SKETCH: firmware/SBPlayer
 
 jobs:

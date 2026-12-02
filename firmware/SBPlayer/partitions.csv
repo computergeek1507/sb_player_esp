@@ -1,0 +1,12 @@
+# SB Player partition table (4 MB flash): 1.9 MB app slots so the firmware
+# fits (the default 1.25 MB slots were full), 128 KB LittleFS for the web pages
+# and settings. Same layout as the core's "Minimal SPIFFS" scheme.
+# Changing the table needs one full USB flash (SBPlayer.ino.merged.bin);
+# OTA and SD-card updates can't change it.
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x1E0000,
+app1,     app,  ota_1,   0x1F0000,0x1E0000,
+spiffs,   data, spiffs,  0x3D0000,0x20000,
+coredump, data, coredump,0x3F0000,0x10000,

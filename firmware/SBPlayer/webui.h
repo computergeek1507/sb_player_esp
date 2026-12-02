@@ -10,6 +10,7 @@
 #include "config.h"
 #include "rtc.h"
 #include "scheduler.h"
+#include "sd_tools.h"
 
 extern bool ethConnected;
 
@@ -65,6 +66,8 @@ public:
             doc["audio_playing"] = gStatus.audioPlaying;
             doc["eth_ip"]        = ethConnected ? ETH.localIP().toString().c_str() : "";
             doc["time_epoch"]    = (long)time(nullptr);
+            doc["sd"]            = sdStateName();
+            doc["sd_format"]     = _fmtName();
             _sendJson(req, doc);
         });
 
@@ -330,6 +333,73 @@ public:
                 if (final) _upFile.close();
             });
 
+        // ── SD card: list ─────────────────────────────────────────────────────
+        // GET /api/sd/files — card state and space, then the files in the root
+        // and in each folder one level down (sequences, playlists, ...), with
+        // FSEQ details: frames, frame time, channels, audio, and why a
+        // sequence won't play.
+        _server.on("/api/sd/files", HTTP_GET, [](AsyncWebServerRequest *req){
+            JsonDocument doc;
+            doc["state"]  = sdStateName();
+            doc["format"] = _fmtName();
+            if (gSdState != SD_OK || gSdFormatState == SDFMT_RUNNING) { _sendJson(req, doc); return; }
+            doc["total_mb"] = (uint32_t)(SD.totalBytes() / 1048576ULL);
+            doc["used_mb"]  = (uint32_t)(SD.usedBytes()  / 1048576ULL);
+            doc["playing"]  = gStatus.playing ? gStatus.seqFile : "";
+            JsonArray dirs = doc["dirs"].to<JsonArray>();
+            int budget = 300;                         // cap on files listed
+            _listDir(dirs, "/", budget);
+            File root = SD.open("/");
+            for (File f = root ? root.openNextFile() : File(); f; f = root.openNextFile()) {
+                if (f.isDirectory()) {
+                    String p = String("/") + f.name();
+                    f.close();
+                    if (p != "/System Volume Information") _listDir(dirs, p, budget);
+                } else {
+                    f.close();
+                }
+            }
+            if (root) root.close();
+            _sendJson(req, doc);
+        });
+
+        // ── SD card: format ───────────────────────────────────────────────────
+        // POST /api/sd/format?confirm=yes — erase the card and make it FAT32.
+        // Runs in loop() (it blocks for up to a minute); returns 202. Poll
+        // /api/status: sd_format goes "running" → "ok" / "failed".
+        _server.on("/api/sd/format", HTTP_POST, [this](AsyncWebServerRequest *req){
+            if (!req->hasParam("confirm") || req->getParam("confirm")->value() != "yes") {
+                req->send(400, "application/json", "{\"error\":\"add ?confirm=yes - this erases the SD card\"}");
+                return;
+            }
+            if (gSdFormatState == SDFMT_RUNNING) { req->send(409, "application/json", "{\"error\":\"format already running\"}"); return; }
+            if (_upFile) { req->send(409, "application/json", "{\"error\":\"file upload in progress\"}"); return; }
+            gSdFormatState = SDFMT_RUNNING;
+            req->send(202, "application/json", "{\"ok\":true}");
+        });
+
+        // ── SD card: delete one file ──────────────────────────────────────────
+        // POST /api/sd/delete?path=/sequences/show.fseq — any file in the root
+        // or one folder down. Runs in loop(): if the file is the playing
+        // sequence (or its audio), playback stops first. Returns 202.
+        _server.on("/api/sd/delete", HTTP_POST, [this](AsyncWebServerRequest *req){
+            String path = req->hasParam("path") ? req->getParam("path")->value() : String();
+            if (gSdState != SD_OK)                { req->send(503, "application/json", "{\"error\":\"no SD card\"}"); return; }
+            if (gSdFormatState == SDFMT_RUNNING)  { req->send(409, "application/json", "{\"error\":\"format running\"}"); return; }
+            if (gSdDeletePending)                 { req->send(409, "application/json", "{\"error\":\"a delete is still running\"}"); return; }
+            if (!_deletablePath(path) || path.length() >= sizeof(gSdDeletePath)) {
+                req->send(400, "application/json", "{\"error\":\"bad path\"}"); return;
+            }
+            File f = SD.open(path);
+            if (!f)              { req->send(404, "application/json", "{\"error\":\"no such file\"}"); return; }
+            if (f.isDirectory()) { f.close(); req->send(400, "application/json", "{\"error\":\"is a folder\"}"); return; }
+            f.close();
+            if (_upFile)         { req->send(409, "application/json", "{\"error\":\"file upload in progress\"}"); return; }
+            strlcpy(gSdDeletePath, path.c_str(), sizeof(gSdDeletePath));
+            gSdDeletePending = true;
+            req->send(202, "application/json", "{\"ok\":true}");
+        });
+
         // ── OTA: firmware upload ───────────────────────────────────────────────
         _server.on("/update", HTTP_POST,
             [](AsyncWebServerRequest *req){
@@ -437,6 +507,63 @@ private:
                 return false;
         }
         return s.indexOf("..") < 0;
+    }
+
+    static const char *_fmtName() {
+        switch (gSdFormatState) {
+            case SDFMT_RUNNING: return "running";
+            case SDFMT_OK:      return "ok";
+            case SDFMT_FAILED:  return "failed";
+            default:            return "idle";
+        }
+    }
+
+    // A file directly in the root, or in one folder below it: "/x" or "/dir/x".
+    static bool _deletablePath(const String &p) {
+        if (!p.startsWith("/")) return false;
+        String rest = p.substring(1);
+        int slash = rest.indexOf('/');
+        if (slash < 0) return _safeUploadName(rest);
+        String dir = rest.substring(0, slash), name = rest.substring(slash + 1);
+        return _safeUploadName(dir) && name.indexOf('/') < 0 && _safeUploadName(name);
+    }
+
+    // Append {"path":dir,"files":[...]} for the files directly in [dir].
+    static void _listDir(JsonArray dirs, const String &dirPath, int &budget) {
+        File dir = SD.open(dirPath);
+        if (!dir || !dir.isDirectory()) { if (dir) dir.close(); return; }
+        JsonObject d = dirs.add<JsonObject>();
+        d["path"] = dirPath;
+        JsonArray files = d["files"].to<JsonArray>();
+        for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+            if (f.isDirectory()) { f.close(); continue; }
+            if (budget-- <= 0) { d["truncated"] = true; f.close(); break; }
+            JsonObject o = files.add<JsonObject>();
+            String path = (dirPath == "/" ? String("/") : dirPath + "/") + f.name();
+            o["path"] = path;
+            o["size"] = (uint32_t)f.size();
+            String lower = String(f.name()); lower.toLowerCase();
+            if (lower.endsWith(".fseq")) {
+                FseqDetails det;
+                bool ok = fseqDescribe(f, det);
+                o["fseq"]     = true;
+                o["playable"] = ok;
+                if (det.frames) {
+                    o["frames"]      = det.frames;
+                    o["step_ms"]     = det.stepMs;
+                    o["duration_ms"] = (uint32_t)((uint64_t)det.frames * det.stepMs);
+                    o["channels"]    = det.channels;
+                }
+                if (!ok) o["problem"] = det.problem;
+                f.close();
+                String audio = fseqAudioFor(det.media);   // SD.exists: after close
+                if (det.media[0]) o["media"] = det.media;
+                o["audio"] = audio;
+                continue;
+            }
+            f.close();
+        }
+        dir.close();
     }
 
     static bool _allowedUploadPath(const String &p) {
