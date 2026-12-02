@@ -38,7 +38,14 @@ jobs:
           arduino-cli config init --overwrite
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
-          arduino-cli core install esp32:esp32@${ESP32_CORE_VERSION}
+          # Tool mirrors occasionally return junk statuses (e.g. "server returned 618").
+          # Downloaded archives stay in ~/.arduino15/staging, so a retry only fetches what's missing.
+          for i in 1 2 3 4; do
+            arduino-cli core install esp32:esp32@${ESP32_CORE_VERSION} && exit 0
+            echo "::warning::core install attempt $i failed, retrying in 30s"
+            sleep 30
+          done
+          exit 1
 
       - name: Install libraries
         run: |
