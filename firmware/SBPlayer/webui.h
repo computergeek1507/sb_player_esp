@@ -67,6 +67,10 @@ public:
             doc["eth_ip"]        = ethConnected ? ETH.localIP().toString().c_str() : "";
             doc["time_epoch"]    = (long)time(nullptr);
             doc["sd"]            = sdStateName();
+            doc["name"]          = gDeviceName;
+            doc["mac"]           = gMacStr;
+            doc["version"]       = FW_VERSION;
+            doc["build"]         = FW_BUILD;
             doc["sd_format"]     = _fmtName();
             _sendJson(req, doc);
         });

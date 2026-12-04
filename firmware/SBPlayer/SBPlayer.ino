@@ -17,6 +17,7 @@
 #include "scheduler.h"
 #include "sdupdate.h"
 #include "webui.h"
+#include "sb_discovery.h"
 
 // ── Globals shared with webui.h ───────────────────────────────────────────────
 PlaybackStatus gStatus;
@@ -36,6 +37,9 @@ static AudioPlayer audio;
 static E131Sender  e131Senders[MAX_E131_OUTPUTS];
 static DDPSender   ddpSenders[MAX_DDP_OUTPUTS];
 static MultiSync   msync;
+static SbDiscovery discovery;      // UDP + mDNS discovery for SB Show Builder
+char gDeviceName[33] = "sb-player";
+char gMacStr[18]     = {0};
 static OledDisplay oled;
 static RtcClock    rtcClock;
 static Scheduler   scheduler;
@@ -54,7 +58,7 @@ static void _startNetworkServices();  // forward declaration
 static void ethEvent(arduino_event_id_t event) {
     switch (event) {
         case ARDUINO_EVENT_ETH_START:
-            ETH.setHostname(cfg.hostname);
+            ETH.setHostname(gDeviceName);
             break;
         case ARDUINO_EVENT_ETH_CONNECTED:
             Serial.println("[ETH] Link up");
@@ -309,6 +313,17 @@ void setup() {
 
     audio.begin(cfg.i2sBclk, cfg.i2sLrclk, cfg.i2sData, cfg.audioVolume);
 
+    {   // device name and MAC (the chip's base MAC: the same on every interface)
+        uint64_t efuse = ESP.getEfuseMac();
+        uint8_t mac[6];
+        for (int i = 0; i < 6; i++) mac[i] = (efuse >> (8 * i)) & 0xFF;
+        if (strcmp(cfg.hostname, "sb-player") == 0 || !cfg.hostname[0])
+            sbUniqueName(gDeviceName, sizeof(gDeviceName), "sb-player", mac);
+        else
+            strlcpy(gDeviceName, cfg.hostname, sizeof(gDeviceName));
+        sbMacString(gMacStr, sizeof(gMacStr), mac);
+    }
+
     bool apOk = WiFi.softAP(cfg.apSsid, cfg.apPassword[0] ? cfg.apPassword : nullptr);
     Serial.printf("[WiFi] AP %s: %s  IP: %s\n",
                   apOk ? "OK" : "FAILED",
@@ -327,6 +342,9 @@ void setup() {
     } else {
         Serial.println("[ETH] Disabled");
     }
+
+    // Answers on the AP straight away, and on Ethernet once it has an IP.
+    discovery.begin("sbplayer", gDeviceName, gMacStr, FW_VERSION, FW_BUILD);
 
     scheduler.loadSchedule();
     webui.begin(cfg, outputs, scheduler, &rtcClock);
@@ -423,6 +441,7 @@ void loop() {
     }
 
     sdPendingWork();
+    discovery.poll();
 
     // done: 1 = a sequence finished, 2 = one failed to open. A whole pass of
     // failures (every entry missing) stops the playlist instead of spinning.
@@ -484,7 +503,7 @@ void loop() {
                     gStatus.seqFile, gStatus.frame, gStatus.frameCount, gStatus.fps,
                     gStatus.playing, scheduledPlay,
                     outputs.e131Count, outputs.ddpCount, cfg.multisyncEnabled,
-                    gStatus.audioFile);
+                    gStatus.audioFile, gDeviceName);
     }
 
     delay(10);

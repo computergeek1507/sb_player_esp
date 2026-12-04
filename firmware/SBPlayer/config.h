@@ -3,6 +3,14 @@
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 
+#define FW_VERSION   "1.0.0"   // firmware version, reported by /api/status and discovery
+#define FW_BUILD     2         // bump each released build
+
+// "sb-player-A1B2" when the hostname is left at the default, so several players
+// on one network can be told apart; hostname, mDNS name and discovery name.
+extern char gDeviceName[33];
+extern char gMacStr[18];
+
 #define CONFIG_FILE  "/config.json"
 #define OUTPUTS_FILE "/outputs.json"
 

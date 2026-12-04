@@ -169,6 +169,15 @@ build\Release\sb_card_builder.exe                               # GUI
 build\Release\sb_card_cli.exe --show <show folder> --out <SD>   # command line
 ```
 
+## Discovery
+
+The player names itself `sb-player-A1B2` from the last two bytes of its MAC while **Hostname** is left at the default `sb-player` (a custom hostname is used as is). The name's `A1B2` suffix is shown after the IP on the OLED. SB Show Builder's **Discover** button finds it:
+
+- **UDP**: send the 10 bytes `SBDISCOVER` to port **48950** (broadcast is fine), on Ethernet or the Wi-Fi AP. The player answers the sender with one JSON datagram: `{"sb":1,"type":"sbplayer","name":"sb-player-A1B2","mac":"…","version":"1.0.0","build":2,"port":80}`. Its IP is the reply's source address.
+- **mDNS**: `http://sb-player-a1b2.local/`, services `_http._tcp` and `_sbshow._tcp` (TXT: `type`, `mac`, `version`, `build`).
+
+`firmware/SBPlayer/sb_discovery.h` is shared with the SB Pixel 16 firmware (keep the copies the same). `/api/status` also reports `name`, `mac`, `version` and `build`.
+
 ## Default Pin Assignments
 
 | Function | GPIO |

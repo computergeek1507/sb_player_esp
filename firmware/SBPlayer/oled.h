@@ -32,15 +32,20 @@ public:
                 uint8_t fps,
                 bool playing, bool scheduled,
                 int e131Count, int ddpCount, bool syncActive,
-                const char *audioName) {
+                const char *audioName, const char *name = nullptr) {
         if (!_disp) return;
 
         _disp->clearDisplay();
         _disp->setTextSize(1);
         _disp->setCursor(0, 0);
 
-        // Line 1: IP
+        // Line 1: IP, then the name's "-A1B2" suffix if it fits (21 columns)
         _disp->print(ipStr);
+        const char *tag = name ? strrchr(name, '-') : nullptr;
+        if (tag && strlen(ipStr) + 1 + strlen(tag + 1) <= 21) {
+            _disp->print(' ');
+            _disp->print(tag + 1);
+        }
         _disp->println();
 
         // Line 2: State + sequence name (max 16 chars)
