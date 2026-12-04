@@ -477,9 +477,16 @@ void loop() {
             const char *next = scheduler.nextSequence();
             if (next) { scheduledPlay=true; strlcpy(gPlayCmd.file,next,sizeof(gPlayCmd.file)); gPlayCmd.stop=false; gPlayCmdPending=true; }
         } else if (!inWindow && scheduledPlay) {
-            // Window ended: go back to the boot playlist if there is one, otherwise stop.
+            // Window ended: go back to the boot playlist if there is one (and it
+            // isn't only for "until the clock is set"), otherwise stop.
             scheduledPlay = false;
-            if (!startBootPlaylist()) { gPlayCmd.stop=true; gPlayCmdPending=true; }
+            if (scheduler.bootUntilClock || !startBootPlaylist()) { gPlayCmd.stop=true; gPlayCmdPending=true; }
+        } else if (!inWindow && bootPlay && scheduler.bootUntilClock &&
+                   time(nullptr) > (time_t)1577836800) {
+            // The clock is set now and no window is open: the schedule rules.
+            Serial.println("[Sched] Clock set, outside the schedule - boot playlist stopped");
+            bootPlay = false;
+            gPlayCmd.stop = true; gPlayCmdPending = true;
         }
     }
 

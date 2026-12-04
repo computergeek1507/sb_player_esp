@@ -4,7 +4,7 @@
 #include <LittleFS.h>
 
 #define FW_VERSION   "1.0.0"   // firmware version, reported by /api/status and discovery
-#define FW_BUILD     3         // bump each released build
+#define FW_BUILD     4         // bump each released build
 
 // "sb-player-A1B2" when the hostname is left at the default, so several players
 // on one network can be told apart; hostname, mDNS name and discovery name.

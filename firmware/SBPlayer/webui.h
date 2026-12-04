@@ -194,7 +194,8 @@ public:
         // ── Schedule GET ──────────────────────────────────────────────────────
         _server.on("/api/schedule", HTTP_GET, [this](AsyncWebServerRequest *req){
             JsonDocument doc;
-            doc["boot_playlist"] = _sched->bootPlaylist;
+            doc["boot_playlist"]    = _sched->bootPlaylist;
+            doc["boot_until_clock"] = _sched->bootUntilClock;
             JsonArray arr = doc["entries"].to<JsonArray>();
             for (int i = 0; i < _sched->scheduleCount; i++) {
                 auto &se = _sched->schedule[i];
@@ -220,6 +221,8 @@ public:
                 }
                 if (doc["boot_playlist"].is<const char*>())   // takes effect on next boot
                     strlcpy(_sched->bootPlaylist, doc["boot_playlist"], sizeof(_sched->bootPlaylist));
+                if (doc["boot_until_clock"].is<bool>())
+                    _sched->bootUntilClock = doc["boot_until_clock"];
                 _sched->scheduleCount = 0;
                 for (JsonVariantConst e : doc["entries"].as<JsonArrayConst>()) {
                     if (_sched->scheduleCount >= MAX_SCHEDULE_ENTRIES) break;

@@ -36,6 +36,11 @@ public:
     // whenever no schedule window is active. Empty = disabled.
     char bootPlaylist[64] = {0};
 
+    // With a schedule: play the boot playlist only until the clock is set, then
+    // follow the schedule alone (dark outside its windows). False = the boot
+    // playlist also fills the time between windows.
+    bool bootUntilClock = false;
+
     bool loadSchedule() {
         File f = SD.open(SCHEDULE_FILE);
         if (!f) { Serial.println("[Sched] No schedule.json"); return false; }
@@ -44,6 +49,7 @@ public:
         f.close();
         if (err) { Serial.println("[Sched] Parse error"); return false; }
         strlcpy(bootPlaylist, doc["boot_playlist"] | "", sizeof(bootPlaylist));
+        bootUntilClock = doc["boot_until_clock"] | false;
         scheduleCount = 0;
         for (JsonVariantConst e : doc["entries"].as<JsonArrayConst>()) {
             if (scheduleCount >= MAX_SCHEDULE_ENTRIES) break;
@@ -62,6 +68,7 @@ public:
     bool saveSchedule() {
         JsonDocument doc;
         doc["boot_playlist"] = bootPlaylist;
+        if (bootUntilClock) doc["boot_until_clock"] = true;
         JsonArray arr = doc["entries"].to<JsonArray>();
         for (int i = 0; i < scheduleCount; i++) {
             JsonObject o = arr.add<JsonObject>();
@@ -117,15 +124,23 @@ public:
         struct tm *t = localtime(&now);
         if (!t || t->tm_year < 120) return false;  // NTP not synced yet
 
-        uint8_t dowBit = 1 << t->tm_wday;
+        uint8_t dowBit  = 1 << t->tm_wday;
+        uint8_t prevBit = 1 << ((t->tm_wday + 6) % 7);
         uint16_t nowMin = t->tm_hour * 60 + t->tm_min;
 
         for (int i = 0; i < scheduleCount; i++) {
             ScheduleEntry &se = schedule[i];
-            if (!(se.days & dowBit)) continue;
             uint16_t startMin = se.startHour * 60 + se.startMin;
             uint16_t endMin   = se.endHour   * 60 + se.endMin;
-            if (nowMin >= startMin && nowMin < endMin) {
+            // An end before the start runs past midnight and belongs to the
+            // day it starts on (18:00-01:00 Friday covers 00:30 Saturday).
+            // Start == end: all day.
+            bool active = startMin < endMin
+                ? (se.days & dowBit) && nowMin >= startMin && nowMin < endMin
+                : startMin > endMin
+                ? ((se.days & dowBit) && nowMin >= startMin) || ((se.days & prevBit) && nowMin < endMin)
+                : (se.days & dowBit) != 0;
+            if (active) {
                 if (_activeSchedule != i) {
                     _activeSchedule = i;
                     loadPlaylist(se.playlist);

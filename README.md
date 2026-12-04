@@ -116,6 +116,8 @@ Example `schedule.json`:
 }
 ```
 
+An entry whose end is before its start runs past midnight and belongs to the day it starts on (18:00 to 01:00 on Friday covers 00:30 Saturday); start = end plays all day. `boot_playlist` starts at power-on without waiting for the clock and, by default, also plays between entries. With `"boot_until_clock": true` it only plays until the clock is set, then the schedule alone decides (dark between entries). SB Show Builder writes this form when its schedule is on.
+
 Example `playlists/default.json`:
 ```json
 { "repeat": true, "shuffle": false, "entries": ["show1.fseq", "show2.fseq"] }
