@@ -18,6 +18,7 @@ Rolling builds of `main`, updated automatically by GitHub Actions on every push:
 - **MultiSync** — master mode to keep secondary players frame-synced
 - **Scheduler** — time-windowed autoplay with named playlists; repeat and shuffle support
 - **Wired Ethernet** — DHCP or static IP; NTP time sync
+- **Time zone with daylight saving** — pick a zone on the Config page (US zones, UK, Central Europe, Australia Eastern, UTC, a fixed offset, or any POSIX TZ string, saved as `tz` in `config.json`). Schedules and the OLED clock follow it, with or without network time. Configs from before this setting keep their fixed `tz_offset_mins`. **Set from this computer** on the Config page sets the clock (and the RTC) for networks with no time server
 - **WiFi AP** — always-on access point for configuration (`SB-Player` / `sbplayer` by default)
 - **Web UI** — browser-based management for config, outputs, sequences, playlists, schedule, the SD card (file details, delete, FAT32 format), and OTA firmware updates
 - **OLED status display** — 128×64 SSD1306 shows IP, current sequence, frame progress, FPS, and audio state

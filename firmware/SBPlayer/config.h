@@ -4,7 +4,7 @@
 #include <LittleFS.h>
 
 #define FW_VERSION   "1.0.0"   // firmware version, reported by /api/status and discovery
-#define FW_BUILD     2         // bump each released build
+#define FW_BUILD     3         // bump each released build
 
 // "sb-player-A1B2" when the hostname is left at the default, so several players
 // on one network can be told apart; hostname, mDNS name and discovery name.
@@ -50,7 +50,8 @@ struct Config {
     char    apSsid[64];
     char    apPassword[64];
     char    ntpServer[64];
-    int16_t tzOffsetMins;  // UTC offset in minutes (e.g. -240 for UTC-4)
+    int16_t tzOffsetMins;  // UTC offset in minutes (e.g. -240 for UTC-4); used when tz is empty
+    char    tz[64];        // POSIX time zone with daylight saving, e.g. "EST5EDT,M3.2.0,M11.1.0"
 
     // Audio
     uint8_t audioVolume;
@@ -92,6 +93,7 @@ inline void configDefaults(Config &c) {
     strlcpy(c.apPassword, "sbplayer",     sizeof(c.apPassword));
     strlcpy(c.ntpServer,  "pool.ntp.org", sizeof(c.ntpServer));
     c.tzOffsetMins = -240;
+    strlcpy(c.tz, "EST5EDT,M3.2.0,M11.1.0", sizeof(c.tz));   // US Eastern
     c.audioVolume      = 80;
     c.i2sBclk          = 26;
     c.i2sLrclk         = 25;
@@ -123,6 +125,26 @@ inline void outputsDefaults(OutputsCfg &o) {
     o.ddpCount = 0;
 }
 
+// The POSIX TZ string in effect: c.tz, or one built from tzOffsetMins
+// (POSIX counts the other way: UTC-4 is "UTC+4").
+inline void effectiveTz(const Config &c, char *out, size_t len) {
+    if (c.tz[0]) { strlcpy(out, c.tz, len); return; }
+    int m = -c.tzOffsetMins;                       // POSIX sign is inverted
+    char sign = m < 0 ? '-' : '+';
+    if (m < 0) m = -m;
+    if (m % 60) snprintf(out, len, "UTC%c%d:%02d", sign, m / 60, m % 60);
+    else        snprintf(out, len, "UTC%c%d", sign, m / 60);
+}
+
+// Local time everywhere (scheduler, OLED) follows the configured zone, with or
+// without network time.
+inline void applyTimeZone(const Config &c) {
+    char tz[64];
+    effectiveTz(c, tz, sizeof(tz));
+    setenv("TZ", tz, 1);
+    tzset();
+}
+
 // ── Config JSON ───────────────────────────────────────────────────────────────
 
 inline void configFromJson(Config &c, const JsonDocument &doc) {
@@ -131,6 +153,10 @@ inline void configFromJson(Config &c, const JsonDocument &doc) {
     if (doc["ap_password"].is<const char*>()) strlcpy(c.apPassword, doc["ap_password"], sizeof(c.apPassword));
     if (doc["ntp_server"].is<const char*>())  strlcpy(c.ntpServer,  doc["ntp_server"],  sizeof(c.ntpServer));
     if (doc["tz_offset_mins"].is<int>())      c.tzOffsetMins     = doc["tz_offset_mins"];
+    // A config from before "tz" existed keeps its fixed offset (tz empty)
+    // instead of silently switching to the US Eastern default.
+    if (doc["tz"].is<const char*>())          strlcpy(c.tz, doc["tz"], sizeof(c.tz));
+    else if (doc["tz_offset_mins"].is<int>()) c.tz[0] = 0;
     if (doc["audio_volume"].is<int>())        c.audioVolume      = doc["audio_volume"];
     if (doc["i2s_bclk"].is<int>())            c.i2sBclk          = doc["i2s_bclk"];
     if (doc["i2s_lrclk"].is<int>())           c.i2sLrclk         = doc["i2s_lrclk"];
@@ -160,6 +186,7 @@ inline void configToJson(const Config &c, JsonDocument &doc) {
     doc["ap_password"]       = c.apPassword;
     doc["ntp_server"]        = c.ntpServer;
     doc["tz_offset_mins"]    = c.tzOffsetMins;
+    doc["tz"]                = c.tz;
     doc["audio_volume"]      = c.audioVolume;
     doc["i2s_bclk"]          = c.i2sBclk;
     doc["i2s_lrclk"]         = c.i2sLrclk;

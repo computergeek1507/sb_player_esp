@@ -120,6 +120,7 @@ public:
                 }
                 configFromJson(*_cfg, doc);
                 saveConfig(*_cfg);
+                applyTimeZone(*_cfg);   // takes effect now, NTP or not
                 req->send(200, "application/json", "{\"ok\":true}");
             });
 

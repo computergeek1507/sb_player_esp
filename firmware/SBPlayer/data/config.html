@@ -46,8 +46,21 @@
   <input type="password" id="ap_password" placeholder="unchanged">
   <label>NTP Server</label>
   <input type="text" id="ntp_server">
-  <label>Timezone Offset (hours from UTC, e.g. -4 for EDT)</label>
-  <input type="number" id="tz_offset_hours" min="-12" max="14" step="0.5">
+  <label>Time zone (schedules and the OLED clock follow it, daylight saving included)</label>
+  <select id="tz_sel" style="background:#222;color:#eee;border:1px solid #444;padding:6px 8px;border-radius:4px;width:100%;box-sizing:border-box"></select>
+  <div id="tzOffsetRow" style="display:none">
+    <label>UTC offset in hours (fixed, no daylight saving; e.g. -5)</label>
+    <input type="number" id="tz_offset_hours" min="-12" max="14" step="0.5">
+  </div>
+  <div id="tzCustomRow" style="display:none">
+    <label>POSIX time zone</label>
+    <input type="text" id="tz_custom" placeholder="EST5EDT,M3.2.0,M11.1.0">
+  </div>
+  <label>Device clock</label>
+  <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
+    <span id="devNow" style="color:#ccc;flex:1">—</span>
+    <button type="button" onclick="setClockFromComputer()" style="background:#555">Set from this computer</button>
+  </div>
 
   <h2>Ethernet</h2>
   <label class="check"><input type="checkbox" id="eth_enabled"> Enable Ethernet</label>
@@ -129,6 +142,56 @@ function msg(text, isErr) {
   el.className = isErr ? 'err' : 'ok';
 }
 
+// ── Time zone ────────────────────────────────────────────────────────────────
+const TZ_PRESETS = [
+  ['US Eastern', 'EST5EDT,M3.2.0,M11.1.0'], ['US Central', 'CST6CDT,M3.2.0,M11.1.0'],
+  ['US Mountain', 'MST7MDT,M3.2.0,M11.1.0'], ['Arizona', 'MST7'],
+  ['US Pacific', 'PST8PDT,M3.2.0,M11.1.0'], ['Alaska', 'AKST9AKDT,M3.2.0,M11.1.0'],
+  ['Hawaii', 'HST10'], ['UK / Ireland', 'GMT0BST,M3.5.0/1,M10.5.0'],
+  ['Central Europe', 'CET-1CEST,M3.5.0,M10.5.0/3'],
+  ['Australia Eastern', 'AEST-10AEDT,M10.1.0,M4.1.0/3'], ['UTC', 'UTC0'],
+  ['Fixed UTC offset (no daylight saving)', '#offset'], ['Custom (POSIX)', '#custom'],
+];
+const tzSel = document.getElementById('tz_sel');
+tzSel.innerHTML = TZ_PRESETS.map(([n], i) => `<option value="${i}">${n}</option>`).join('');
+function tzShowRows() {
+  const v = TZ_PRESETS[+tzSel.value][1];
+  document.getElementById('tzOffsetRow').style.display = v === '#offset' ? '' : 'none';
+  document.getElementById('tzCustomRow').style.display = v === '#custom' ? '' : 'none';
+}
+tzSel.onchange = tzShowRows;
+function tzLoad(cfg) {
+  const tz = cfg.tz || '';
+  let i = TZ_PRESETS.findIndex(p => p[1] === tz);
+  if (i < 0) i = TZ_PRESETS.findIndex(p => p[1] === (tz ? '#custom' : '#offset'));
+  tzSel.value = i;
+  document.getElementById('tz_custom').value = tz;
+  tzShowRows();
+}
+function tzSave(cfg) {
+  const v = TZ_PRESETS[+tzSel.value][1];
+  cfg.tz = v === '#offset' ? '' : v === '#custom' ? document.getElementById('tz_custom').value.trim() : v;
+  delete cfg.tz_custom;
+}
+
+// ── Device clock ─────────────────────────────────────────────────────────────
+function showDeviceTime() {
+  fetch('/api/status').then(r => r.json()).then(d => {
+    document.getElementById('devNow').textContent = d.time_epoch > 1704067200
+      ? new Date(d.time_epoch * 1000).toLocaleString() + ' (your time zone)' : 'not set';
+  }).catch(() => {});
+}
+showDeviceTime();
+setInterval(showDeviceTime, 5000);
+function setClockFromComputer() {
+  const epoch = Math.floor(Date.now() / 1000);
+  fetch('/api/rtc/time', { method: 'POST', headers: {'Content-Type': 'application/json'},
+                           body: JSON.stringify({epoch}) })
+    .then(r => r.json())
+    .then(res => { if (!res.ok) throw new Error(JSON.stringify(res)); msg('Clock set', false); showDeviceTime(); })
+    .catch(e => msg('Could not set the clock: ' + e.message, true));
+}
+
 // Load RTC status
 fetch('/api/rtc')
   .then(r => r.json())
@@ -182,6 +245,7 @@ fetch('/api/config')
     // Convert stored minutes to display hours
     if (cfg.tz_offset_mins !== undefined)
       document.getElementById('tz_offset_hours').value = cfg.tz_offset_mins / 60;
+    tzLoad(cfg);
   })
   .catch(e => msg('Failed to load config: ' + e.message, true));
 
@@ -214,6 +278,7 @@ function save() {
       cfg[id] = el.value;
     }
   });
+  tzSave(cfg);
 
   fetch('/api/config', {
     method: 'POST',

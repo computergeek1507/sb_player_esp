@@ -85,8 +85,12 @@ static void _startNetworkServices() {
     uint8_t   mac[6];
     ETH.macAddress(mac);
 
-    configTime(cfg.tzOffsetMins * 60, 0, cfg.ntpServer);
-    Serial.printf("[NTP] Syncing from %s\n", cfg.ntpServer);
+    {
+        char tz[64];
+        effectiveTz(cfg, tz, sizeof(tz));
+        configTzTime(tz, cfg.ntpServer);           // daylight saving included
+        Serial.printf("[NTP] Syncing from %s, time zone %s\n", cfg.ntpServer, tz);
+    }
 
     // E1.31 outputs
     for (int i = 0; i < outputs.e131Count; i++) {
@@ -296,6 +300,7 @@ void setup() {
         }
     }
 
+    applyTimeZone(cfg);    // before the RTC sets the clock and the scheduler reads it
     if (cfg.oledEnabled) oled.begin(cfg.oledSda, cfg.oledScl);
 
     if (cfg.rtcEnabled) {
