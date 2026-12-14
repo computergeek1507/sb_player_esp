@@ -29,6 +29,9 @@ volatile uint8_t gSdState        = SD_NO_CARD;
 volatile uint8_t gSdFormatState  = SDFMT_IDLE;
 char             gSdDeletePath[160] = {0};
 volatile bool    gSdDeletePending = false;
+char             gSdInstallPath[160] = {0};
+volatile bool    gSdInstallPending = false;
+volatile bool    gSdInstallOk      = false;
 
 // ── Subsystem objects ─────────────────────────────────────────────────────────
 static Config      cfg;
@@ -423,6 +426,15 @@ static String baseName(const char *p) {
     return String(s ? s + 1 : p);
 }
 
+// Is [path] open for playback? The playing sequence is /sequences/<seqFile>;
+// its audio file name is in audioFile. FatFs must not delete or replace an
+// open file.
+static bool sdFileInUse(const String &path) {
+    return gStatus.playing &&
+           ((path == String("/sequences/") + gStatus.seqFile) ||
+            (gStatus.audioPlaying && baseName(path.c_str()) == baseName(gStatus.audioFile)));
+}
+
 static void sdPendingWork() {
     if (gSdFormatState == SDFMT_RUNNING) {
         stopPlaybackAndWait();
@@ -433,14 +445,33 @@ static void sdPendingWork() {
         Serial.printf("[SD] Format %s in %lu ms\n", ok ? "done" : "FAILED", (unsigned long)(millis() - t0));
         gSdFormatState = ok ? SDFMT_OK : SDFMT_FAILED;
     }
+    if (gSdInstallPending) {
+        // An upload finished (POST /api/files): replace the file with its
+        // .part, closing it first if it's playing, as for a delete.
+        String path = gSdInstallPath;
+        bool inUse  = sdFileInUse(path);
+        bool resume = inUse && (scheduledPlay || bootPlay);
+        if (inUse) stopPlaybackAndWait();
+        String part = path + ".part";
+        bool ok = (!SDCard.exists(path) || SDCard.remove(path)) && SDCard.rename(part, path);
+        if (!ok) SDCard.remove(part);
+        Serial.printf("[SD] Install %s %s\n", path.c_str(), ok ? "done" : "FAILED");
+        // A new schedule or playlist takes effect now: reload, and let the
+        // schedule check load the active window's playlist again.
+        if (ok && (path == "/schedule.json" || path.startsWith("/playlists/"))) {
+            scheduler.loadSchedule();
+            scheduler.forgetActive();
+        }
+        gSdInstallOk      = ok;
+        gSdInstallPending = false;
+        if (resume) {                          // carry on with the playlist
+            uint8_t d = 1;
+            xQueueSend(seqDoneQueue, &d, 0);
+        }
+    }
     if (gSdDeletePending) {
         String path = gSdDeletePath;
-        String name = baseName(gSdDeletePath);
-        // The playing sequence is /sequences/<seqFile>; its audio file name is
-        // in audioFile. FatFs must not delete an open file.
-        bool inUse = gStatus.playing &&
-                     ((path == String("/sequences/") + gStatus.seqFile) ||
-                      (gStatus.audioPlaying && name == baseName(gStatus.audioFile)));
+        bool inUse  = sdFileInUse(path);
         bool resume = inUse && (scheduledPlay || bootPlay);
         if (inUse) stopPlaybackAndWait();
         bool ok = SDCard.remove(path);

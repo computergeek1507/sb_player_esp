@@ -28,6 +28,10 @@
   button:disabled{background:#555;color:#999;cursor:default}
   .note{font-size:.85rem;color:#888}
   #msg{color:#f84;min-height:1.2em;margin-top:8px}
+  a.dl{display:inline-block;padding:3px 10px;font-size:.8rem;background:#333;color:#eee;border-radius:5px;
+       text-decoration:none;margin-right:6px}
+  .up{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  progress{width:220px;height:1em}
 </style>
 </head>
 <body>
@@ -49,6 +53,20 @@
   <div class="row"><span>Now playing</span><span id="np">&mdash;</span></div>
   <div class="row"><span class="note" id="fmtNote">Cards must be FAT32 (exFAT is not supported).</span>
     <button class="danger" id="fmtBtn" onclick="formatSd()">Format SD</button></div>
+</div>
+
+<div class="card">
+  <h2>Upload</h2>
+  <div class="up">
+    <input type="file" id="upFile" accept=".fseq,.wav,.mp3,.json">
+    <button id="upBtn" onclick="uploadFile()">Upload</button>
+    <progress id="upProg" max="100" value="0" style="display:none"></progress>
+    <span class="note" id="upNote"></span>
+  </div>
+  <p class="note" style="margin-bottom:0">.fseq, .wav and .mp3 go to <code>/sequences/</code>;
+    <code>schedule.json</code> and <code>outputs.json</code> to the card root; any other .json is a playlist
+    (<code>/playlists/</code>). A file with the same name is replaced. A new schedule or playlist takes effect
+    straight away; <code>outputs.json</code> is imported at the next reboot.</p>
 </div>
 
 <div id="dirs"><div class="card muted">Loading&hellip;</div></div>
@@ -86,7 +104,9 @@ function fileRow(f,playing){
   return '<tr'+(isPlaying?' class="playing"':'')+'><td>'+esc(name)+'</td><td>'+fmtSize(f.size)+'</td>'+
     '<td>'+(has?fmtTime(f.duration_ms):'')+'</td><td>'+(has?f.frames.toLocaleString():'')+'</td>'+
     '<td>'+(has?Math.round(1000/f.step_ms):'')+'</td><td>'+(has?f.channels.toLocaleString():'')+'</td>'+
-    '<td>'+status+'</td><td><button class="danger small del" data-path="'+esc(f.path)+'">Delete</button></td></tr>';
+    '<td>'+status+'</td><td><a class="dl" href="/api/sd/download?'+esc(new URLSearchParams({path:f.path}).toString())+
+    '" download="'+esc(name)+'" title="Download '+esc(name)+'">Download</a>'+
+    '<button class="danger small del" data-path="'+esc(f.path)+'">Delete</button></td></tr>';
 }
 
 function load(){
@@ -127,6 +147,47 @@ el('dirs').addEventListener('click',e=>{
     }))
     .catch(err=>{b.disabled=false;el('msg').textContent='Delete failed: '+err.message});
 });
+
+// Upload: sent in 32 KB pieces, each after the player answered the last, so
+// it is never sent more than it can write (it has no flow control).
+const UP_PIECE=32*1024;
+function uploadPath(name){
+  if(name==='schedule.json'||name==='outputs.json')return '/'+name;
+  if(/\.(fseq|wav|mp3)$/.test(name))return '/sequences/'+name;
+  if(/\.json$/.test(name))return '/playlists/'+name;
+  return null;
+}
+async function uploadFile(){
+  const file=el('upFile').files[0], note=el('upNote');
+  if(!file){note.textContent='Choose a file first.';return}
+  const name=file.name, path=uploadPath(name);
+  if(!path){note.textContent='Only .fseq, .wav, .mp3 and .json files (lower-case extension) can be uploaded.';return}
+  if(name.length>100||!/^[A-Za-z0-9_. -]+$/.test(name)||name.includes('..')){
+    note.textContent='Rename it first: letters, digits, spaces, _ - and . only.';return}
+  if(!file.size){note.textContent='That file is empty.';return}
+  el('upBtn').disabled=true;
+  const prog=el('upProg'); prog.style.display=''; prog.value=0;
+  const t0=Date.now();
+  try{
+    for(let off=0;off<file.size;off+=UP_PIECE){
+      const fd=new FormData();
+      fd.append('file',file.slice(off,off+UP_PIECE),name);
+      const r=await fetch('/api/files?'+new URLSearchParams({path,offset:off,total:file.size}),{method:'POST',body:fd});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+      const done=Math.min(off+UP_PIECE,file.size);
+      prog.value=Math.round(done*100/file.size);
+      note.textContent='Uploading '+name+': '+fmtSize(done)+' of '+fmtSize(file.size);
+    }
+    note.textContent='Uploaded '+name+' ('+fmtSize(file.size)+') in '+Math.round((Date.now()-t0)/1000)+' s.';
+    el('upFile').value='';
+    load();
+  }catch(err){
+    note.textContent='Upload failed: '+err.message;
+  }finally{
+    el('upBtn').disabled=false; prog.style.display='none';
+  }
+}
 
 let lastFmt='';
 function poll(){

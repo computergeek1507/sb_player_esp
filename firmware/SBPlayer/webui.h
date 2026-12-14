@@ -292,56 +292,105 @@ public:
 
         // ── Files: write one file to the SD card ──────────────────────────────
         // POST /api/files?path=/sequences/show.fseq  (multipart, one file)
-        // Lets tools (SB Show Builder) update a show over the network. Allowed:
+        // POST /api/files?path=...&offset=N&total=T  (multipart, one piece)
+        // Lets tools (SB Show Builder) and the SD Card page update a show over
+        // the network. Allowed:
         //   /sequences/<name>.fseq|.wav|.mp3   /playlists/<name>.json
         //   /schedule.json   /outputs.json (imported at the next boot)
-        // Written to <path>.part, then swapped in when complete. Reboot
-        // afterwards (POST /api/reboot) so outputs and the schedule are re-read.
+        // Written to <path>.part; when complete, loop() swaps it in (stopping
+        // playback first if the file is playing) and reloads the schedule if
+        // it was schedule.json or a playlist. outputs.json still needs a reboot.
+        // With offset/total the request is the piece starting at byte [offset]
+        // of a [total]-byte file: offset 0 starts the .part afresh, later
+        // pieces must start where it ends (409 otherwise), and the piece that
+        // reaches [total] installs the file. Pieces answer {"ok":true,"received":N}.
+        // No TCP backpressure: send large files in pieces (the SD Card page
+        // sends 32 KB at a time) or pace them.
         _server.on("/api/files", HTTP_POST,
             [this](AsyncWebServerRequest *req){
                 if (_upFailed || _upPath.isEmpty()) {
-                    req->send(400, "application/json",
-                              _upPath.isEmpty() ? "{\"error\":\"bad path\"}" : "{\"error\":\"write failed\"}");
+                    int code = _upError && strcmp(_upError, "offset mismatch") == 0 ? 409 : 400;
+                    req->send(code, "application/json",
+                              String("{\"error\":\"") + (_upPath.isEmpty() ? "bad path"
+                                                         : _upError ? _upError : "write failed") + "\"}");
                     return;
                 }
-                String part = _upPath + ".part";
-                if (SDCard.exists(_upPath) && !SDCard.remove(_upPath)) {
-                    SDCard.remove(part);
-                    req->send(500, "application/json", "{\"error\":\"could not replace file (in use?)\"}");
-                    return;
+                uint32_t received = _upOffset + _upBytes;
+                if (req->hasParam("total") && received < _param(req, "total", 0)) {
+                    req->send(200, "application/json", String("{\"ok\":true,\"received\":") + received + "}");
+                    return;                             // more pieces to come
                 }
-                if (!SDCard.rename(part, _upPath)) {
-                    req->send(500, "application/json", "{\"error\":\"rename failed\"}");
-                    return;
-                }
-                Serial.printf("[WebUI] wrote %s\n", _upPath.c_str());
+                // Whole file here: loop() swaps it in. Wait for it (capped;
+                // it may have to stop playback first).
+                strlcpy(gSdInstallPath, _upPath.c_str(), sizeof(gSdInstallPath));
+                gSdInstallOk      = false;
+                gSdInstallPending = true;
+                for (int i = 0; i < 500 && gSdInstallPending; i++) delay(10);
+                if (gSdInstallPending) { req->send(503, "application/json", "{\"error\":\"busy, try again\"}"); return; }
+                if (!gSdInstallOk)     { req->send(500, "application/json", "{\"error\":\"could not replace file\"}"); return; }
+                Serial.printf("[WebUI] wrote %s (%lu bytes)\n", _upPath.c_str(), (unsigned long)received);
                 _upPath = "";
-                req->send(200, "application/json", "{\"ok\":true}");
+                req->send(200, "application/json", String("{\"ok\":true,\"received\":") + received + "}");
             },
             [this](AsyncWebServerRequest *req, const String &filename,
                    size_t index, uint8_t *data, size_t len, bool final){
                 if (index == 0) {
                     if (_upFile) _upFile.close();
                     _upFailed = false;
+                    _upError  = nullptr;
+                    _upBytes  = 0;
+                    _upOffset = _param(req, "offset", 0);
                     _upPath = req->hasParam("path") ? req->getParam("path")->value() : "";
-                    if (!_allowedUploadPath(_upPath)) { _upPath = ""; _upFailed = true; return; }
+                    if (!_allowedUploadPath(_upPath) || _upPath.length() >= sizeof(gSdInstallPath) - 5) {
+                        _upPath = ""; _upFailed = true; return;
+                    }
+                    if (gSdState != SD_OK || gSdFormatState == SDFMT_RUNNING) {
+                        _upFailed = true; _upError = "no SD card"; return;
+                    }
                     int slash = _upPath.lastIndexOf('/');
                     if (slash > 0) {
                         String dir = _upPath.substring(0, slash);
                         if (!SDCard.exists(dir)) SDCard.mkdir(dir);
                     }
-                    _upFile = SDCard.open(_upPath + ".part", FILE_WRITE);
+                    String part = _upPath + ".part";
+                    if (_upOffset && !SDCard.exists(part)) {    // appending would create it empty
+                        _upFailed = true; _upError = "offset mismatch"; return;
+                    }
+                    _upFile = SDCard.open(part, _upOffset ? FILE_APPEND : FILE_WRITE);
                     if (!_upFile) { _upFailed = true; return; }
+                    if (_upFile.size() != _upOffset) {          // a piece went missing or repeated
+                        _upFile.close();
+                        _upFailed = true; _upError = "offset mismatch"; return;
+                    }
                 }
                 if (_upFailed || !_upFile) return;
                 if (len && _upFile.write(data, len) != len) {
                     _upFailed = true;
+                    _upError  = "write failed (card full?)";
                     _upFile.close();
                     SDCard.remove(_upPath + ".part");
                     return;
                 }
+                _upBytes += len;
                 if (final) _upFile.close();
             });
+
+        // ── Files: download one file from the SD card ─────────────────────────
+        // GET /api/sd/download?path=/sequences/show.fseq — any file in the root
+        // or one folder down (what /api/sd/files lists), as an attachment.
+        // Streamed by the web task while the show keeps playing.
+        _server.on("/api/sd/download", HTTP_GET, [](AsyncWebServerRequest *req){
+            String path = req->hasParam("path") ? req->getParam("path")->value() : String();
+            if (gSdState != SD_OK)               { req->send(503, "application/json", "{\"error\":\"no SD card\"}"); return; }
+            if (gSdFormatState == SDFMT_RUNNING) { req->send(409, "application/json", "{\"error\":\"format running\"}"); return; }
+            if (!_deletablePath(path))           { req->send(400, "application/json", "{\"error\":\"bad path\"}"); return; }
+            File f = SDCard.open(path);
+            if (!f) { req->send(404, "application/json", "{\"error\":\"no such file\"}"); return; }
+            bool dir = f.isDirectory();
+            f.close();
+            if (dir) { req->send(400, "application/json", "{\"error\":\"is a folder\"}"); return; }
+            req->send(req->beginResponse(SDCard, path, "application/octet-stream", true));
+        });
 
         // ── SD card: list ─────────────────────────────────────────────────────
         // GET /api/sd/files — card state and space, then the files in the root
@@ -508,6 +557,14 @@ private:
     File   _upFile;
     String _upPath;
     bool   _upFailed = false;
+    const char *_upError = nullptr;   // why _upFailed, for the reply
+    uint32_t _upOffset = 0;           // where this request's data starts
+    uint32_t _upBytes  = 0;           // bytes this request wrote
+
+    static uint32_t _param(AsyncWebServerRequest *req, const char *name, uint32_t dflt) {
+        return req->hasParam(name) ? (uint32_t)strtoul(req->getParam(name)->value().c_str(), nullptr, 10)
+                                   : dflt;
+    }
 
     static bool _safeUploadName(const String &s) {
         if (s.isEmpty() || s.length() > 100) return false;

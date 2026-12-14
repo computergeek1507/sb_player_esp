@@ -18,6 +18,9 @@ extern volatile uint8_t gSdState;        // SdState
 extern volatile uint8_t gSdFormatState;  // SdFormatState (POST /api/sd/format)
 extern char             gSdDeletePath[160];
 extern volatile bool    gSdDeletePending; // POST /api/sd/delete, done in loop()
+extern char             gSdInstallPath[160];
+extern volatile bool    gSdInstallPending; // POST /api/files finished: loop() swaps it in
+extern volatile bool    gSdInstallOk;
 
 inline const char *sdStateName() {
     switch (gSdState) {
