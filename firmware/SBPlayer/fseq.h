@@ -1,6 +1,6 @@
 #pragma once
 #include <Arduino.h>
-#include <SD.h>
+#include "sd_card.h"
 
 // FSEQ v2 file parser — uncompressed, non-sparse files only (tools/sb_card_builder.py converts others)
 class FseqPlayer {
@@ -13,9 +13,13 @@ public:
 
     bool open(const char *path) {
         close();
-        _file = SD.open(path);
+        _file = SDCard.open(path);
         if (!_file) return false;
         if (!_parseHeader()) { close(); return false; }
+        if (_compressionType != 0) {   // skip it now; failing every frame read would look like a bad card
+            Serial.printf("[FSEQ] %s is compressed - not supported\n", path);
+            close(); return false;
+        }
         return true;
     }
 

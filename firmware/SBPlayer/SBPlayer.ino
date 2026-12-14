@@ -3,7 +3,7 @@
 #include <WiFiAP.h>
 #include <ETH.h>
 #include <LittleFS.h>
-#include <SD.h>
+#include "sd_card.h"
 #include <time.h>
 #include <esp_sntp.h>
 #include "config.h"
@@ -24,6 +24,7 @@ PlaybackStatus gStatus;
 PlayCommand    gPlayCmd;
 volatile bool  gPlayCmdPending = false;
 volatile bool  gRebootPending  = false;
+SdCardFS         SDCard;          // microSD in the NANO's slot (sd_card.h)
 volatile uint8_t gSdState        = SD_NO_CARD;
 volatile uint8_t gSdFormatState  = SDFMT_IDLE;
 char             gSdDeletePath[160] = {0};
@@ -50,7 +51,10 @@ static QueueHandle_t     seqDoneQueue;
 static SemaphoreHandle_t fseqMutex;
 
 // ── Ethernet state ────────────────────────────────────────────────────────────
-bool ethConnected    = false;
+bool ethConnected    = false;          // has an IP on Ethernet
+bool ethLinkUp       = false;          // cable in and the PHY linked
+static uint32_t ethLinkUpMs  = 0;      // when the link came up, or DHCP was last restarted
+static uint32_t ethDhcpKicks = 0;
 static bool servicesStarted = false;
 
 static void _startNetworkServices();  // forward declaration
@@ -62,6 +66,8 @@ static void ethEvent(arduino_event_id_t event) {
             break;
         case ARDUINO_EVENT_ETH_CONNECTED:
             Serial.println("[ETH] Link up");
+            ethLinkUp   = true;
+            ethLinkUpMs = millis();
             break;
         case ARDUINO_EVENT_ETH_GOT_IP:
             Serial.printf("[ETH] IP: %s\n", ETH.localIP().toString().c_str());
@@ -71,6 +77,12 @@ static void ethEvent(arduino_event_id_t event) {
         case ARDUINO_EVENT_ETH_DISCONNECTED:
             Serial.println("[ETH] Disconnected");
             ethConnected = false;
+            ethLinkUp    = false;
+            break;
+        case ARDUINO_EVENT_ETH_LOST_IP:
+            Serial.println("[ETH] Lost IP");
+            ethConnected = false;
+            ethLinkUpMs  = millis();      // the DHCP watchdog starts timing again
             break;
         default: break;
     }
@@ -176,6 +188,7 @@ static void stopPlayback() {
 // ── Playback task (core 0) ────────────────────────────────────────────────────
 static void playbackTask(void *) {
     TickType_t lastWake  = xTaskGetTickCount();
+    uint8_t  readFails   = 0;      // frame reads in a row that came back short
     uint32_t fpsCounter  = 0;
     uint32_t fpsLastMs   = millis();
 
@@ -223,7 +236,27 @@ static void playbackTask(void *) {
         uint32_t chanCount = fseq.channelCount;
         xSemaphoreGive(fseqMutex);
 
-        if (frameOk) {
+        if (!frameOk) {
+            // A short read: retry the frame on the next tick. Ten in a row
+            // means the card stopped returning data, so give up on the
+            // sequence and tell loop() (3), which remounts the card.
+            if (++readFails >= 10) {
+                readFails = 0;
+                Serial.printf("[FSEQ] Read failed at frame %lu of %s\n",
+                              (unsigned long)frame, gStatus.seqFile);
+                gStatus.playing = false;
+                audio.stop();
+                gStatus.audioPlaying = false;
+                if (cfg.multisyncEnabled) msync.sendStop(gStatus.seqFile);
+                uint8_t err = 3;
+                xQueueSend(seqDoneQueue, &err, 0);
+            } else {
+                xSemaphoreTake(fseqMutex, portMAX_DELAY);
+                fseq.seekToFrame(frame);
+                xSemaphoreGive(fseqMutex);
+            }
+        } else {
+            readFails = 0;
             // Send to all enabled E1.31 outputs
             for (int i = 0; i < outputs.e131Count; i++) {
                 E131OutCfg &o = outputs.e131[i];
@@ -272,7 +305,7 @@ void setup() {
     Serial.printf("[Config] Hostname: %s  E1.31 outputs: %d  DDP outputs: %d\n",
                   cfg.hostname, outputs.e131Count, outputs.ddpCount);
 
-    if (sdMount()) Serial.printf("[SD] %.1f MB\n", SD.totalBytes() / 1048576.0);
+    if (sdMount()) Serial.printf("[SD] %.1f MB\n", SDCard.totalBytes() / 1048576.0);
     else if (gSdState == SD_UNFORMATTED)
         Serial.println("[SD] Card has no FAT filesystem (exFAT?) — format it as FAT32 on the SD Card page");
     else Serial.println("[SD] Mount failed — check card");
@@ -283,16 +316,16 @@ void setup() {
 
     // One-shot import of /outputs.json from the SD card (written by tools/sb_card_builder.py).
     // The file is renamed afterwards so later web UI edits are not overwritten on the next boot.
-    if (SD.exists("/outputs.json")) {
-        File f = SD.open("/outputs.json");
+    if (SDCard.exists("/outputs.json")) {
+        File f = SDCard.open("/outputs.json");
         JsonDocument doc;
         bool parsed = f && !deserializeJson(doc, f);
         if (f) f.close();
         if (parsed) {
             outputsFromJson(outputs, doc);
             saveOutputs(outputs);
-            SD.remove("/outputs.imported.json");
-            SD.rename("/outputs.json", "/outputs.imported.json");
+            SDCard.remove("/outputs.imported.json");
+            SDCard.rename("/outputs.json", "/outputs.imported.json");
             Serial.printf("[Config] Imported outputs from SD: %d E1.31, %d DDP\n",
                           outputs.e131Count, outputs.ddpCount);
         } else {
@@ -410,7 +443,7 @@ static void sdPendingWork() {
                       (gStatus.audioPlaying && name == baseName(gStatus.audioFile)));
         bool resume = inUse && (scheduledPlay || bootPlay);
         if (inUse) stopPlaybackAndWait();
-        bool ok = SD.remove(path);
+        bool ok = SDCard.remove(path);
         Serial.printf("[SD] Delete %s %s\n", path.c_str(), ok ? "done" : "FAILED");
         gSdDeletePending = false;
         if (resume) {                          // carry on with the playlist
@@ -433,6 +466,86 @@ static bool startBootPlaylist() {
     return true;
 }
 
+// ── SD card recovery ─────────────────────────────────────────────────────────
+// The card is mounted at boot. If it later stops reading back (a glitch, or a
+// card that goes bad sitting idle between schedule windows), playback fails
+// until it is mounted again: close everything on it, remount, and start the
+// schedule over as if just booted. While no card mounts, retry with a backoff.
+#define SD_RETRY_MIN_MS    5000u      // remount retries while no card mounts
+#define SD_RETRY_MAX_MS    60000u
+#define SD_RECOVER_MIN_MS  60000u     // gap between recoveries that didn't help
+#define SD_RECOVER_MAX_MS  1800000u
+
+static uint32_t sdRetryAt       = 0;
+static uint32_t sdRetryGap      = SD_RETRY_MIN_MS;
+static uint32_t sdLastRecoverMs = 0;  // 0: no recovery since the last good sequence
+static uint32_t sdRecoverGap    = SD_RECOVER_MIN_MS;
+static uint32_t sdRemounts      = 0;
+static bool     sdLost          = false;  // a card that worked failed to remount
+
+// The card is mounted again: reload the schedule and start over from it.
+static void sdAfterRemount() {
+    sdRemounts++;
+    Serial.printf("[SD] Remounted (%lu since boot)\n", (unsigned long)sdRemounts);
+    sdRetryAt  = 0;
+    sdRetryGap = SD_RETRY_MIN_MS;
+    sdLost     = false;
+    scheduler.loadSchedule();
+    scheduler.forgetActive();
+    scheduledPlay = bootPlay = false;
+    bootChecked   = false;              // loop() reruns the boot-time start
+    lastSchedMs   = millis() - 10000;   // and the schedule check, now
+}
+
+// Playback failed in a way that points at the card. Remount it. The first time
+// runs at once; repeats wait SD_RECOVER_MIN_MS, doubling, until a sequence
+// plays through. False if it's too soon or the card isn't mounted to begin with.
+static bool sdRecover(const char *why) {
+    if (gSdState != SD_OK || gSdFormatState == SDFMT_RUNNING) return false;
+    uint32_t now = millis();
+    if (sdLastRecoverMs) {
+        if (now - sdLastRecoverMs < sdRecoverGap) return false;
+        sdRecoverGap = sdRecoverGap * 2 > SD_RECOVER_MAX_MS ? SD_RECOVER_MAX_MS : sdRecoverGap * 2;
+    }
+    sdLastRecoverMs = now ? now : 1;
+    Serial.printf("[SD] %s - remounting the card\n", why);
+    stopPlaybackAndWait();
+    if (sdRemount()) { sdAfterRemount(); return true; }
+    Serial.printf("[SD] Remount failed (%s)\n", sdStateName());
+    sdLost    = true;
+    sdRetryAt = millis() + sdRetryGap;
+    return true;
+}
+
+// No card mounted (none at boot, or a remount failed): try again now and then.
+// A card with no FAT at boot (exFAT) is left alone; one that worked is retried.
+static void sdRetryMount() {
+    if (gSdFormatState == SDFMT_RUNNING) return;
+    if (gSdState != SD_NO_CARD && !(gSdState == SD_UNFORMATTED && sdLost)) return;
+    uint32_t now = millis();
+    if (sdRetryAt && (int32_t)(now - sdRetryAt) < 0) return;
+    if (sdRemount()) { sdAfterRemount(); return; }
+    sdRetryAt  = millis() + sdRetryGap;
+    sdRetryGap = sdRetryGap * 2 > SD_RETRY_MAX_MS ? SD_RETRY_MAX_MS : sdRetryGap * 2;
+}
+
+// The link is up but DHCP hasn't produced an address in 10 s (seen with the
+// cable plugged in after boot): restart the DHCP client, and keep doing so
+// every 10 s until an address arrives.
+static void ethDhcpWatchdog() {
+    if (!cfg.ethEnabled || cfg.ethStatic || !ethLinkUp || ethConnected) return;
+    uint32_t now = millis();
+    if (now - ethLinkUpMs < 10000) return;
+    ethLinkUpMs = now;
+    esp_netif_t *nif = ETH.netif();
+    if (!nif) return;
+    esp_netif_dhcpc_stop(nif);
+    esp_err_t err = esp_netif_dhcpc_start(nif);
+    ethDhcpKicks++;
+    Serial.printf("[ETH] Link up but no IP - DHCP restarted (%s, %lu so far)\n",
+                  esp_err_to_name(err), (unsigned long)ethDhcpKicks);
+}
+
 void loop() {
     if (gRebootPending) { delay(100); ESP.restart(); }
 
@@ -446,14 +559,23 @@ void loop() {
     }
 
     sdPendingWork();
+    sdRetryMount();
+    ethDhcpWatchdog();
     discovery.poll();
 
-    // done: 1 = a sequence finished, 2 = one failed to open. A whole pass of
-    // failures (every entry missing) stops the playlist instead of spinning.
+    // done: 1 = a sequence finished, 2 = one failed to open, 3 = the card
+    // stopped reading mid-sequence. A read failure, or a whole pass of open
+    // failures, remounts the card (sdRecover). If that's not allowed yet, a
+    // read failure counts as a failed sequence, and a whole pass of failures
+    // stops the playlist instead of spinning.
     static int failStreak = 0;
     uint8_t done;
     while (xQueueReceive(seqDoneQueue, &done, 0) == pdTRUE) {
-        failStreak = done == 2 ? failStreak + 1 : 0;
+        if (done == 1) { sdLastRecoverMs = 0; sdRecoverGap = SD_RECOVER_MIN_MS; }
+        if (done == 3 && sdRecover("Sequence stopped reading")) { failStreak = 0; continue; }
+        failStreak = done != 1 ? failStreak + 1 : 0;
+        if (failStreak > scheduler.playlistCount && (scheduledPlay || bootPlay) &&
+            sdRecover("No sequence in the playlist would open")) { failStreak = 0; continue; }
         if (scheduledPlay || bootPlay) {
             const char *next = failStreak > scheduler.playlistCount ? nullptr
                                                                     : scheduler.nextSequence();
@@ -473,6 +595,9 @@ void loop() {
             // checkSchedule() has loaded the scheduled playlist; it takes over when the
             // current sequence ends.
             bootPlay = false; scheduledPlay = true;
+        } else if (inWindow && !gStatus.playing && scheduler.playlistLoadFailed &&
+                   sdRecover("Schedule playlist would not load")) {
+            // remounted: the schedule check runs again on the next pass
         } else if (inWindow && !gStatus.playing) {
             const char *next = scheduler.nextSequence();
             if (next) { scheduledPlay=true; strlcpy(gPlayCmd.file,next,sizeof(gPlayCmd.file)); gPlayCmd.stop=false; gPlayCmdPending=true; }
@@ -509,8 +634,12 @@ void loop() {
 
     if (now - lastOledMs >= 500) {
         lastOledMs = now;
+        // Without an Ethernet IP, say why before the access point's address:
+        // "NoLink" (no cable / PHY didn't link) or "DHCP.." (linked, no lease).
         String ipStr = cfg.ethEnabled && ethConnected
-            ? ETH.localIP().toString() : WiFi.softAPIP().toString();
+            ? ETH.localIP().toString()
+            : String(!cfg.ethEnabled ? "" : ethLinkUp ? "DHCP.. " : "NoLink ")
+              + WiFi.softAPIP().toString();
         oled.update(ipStr.c_str(),
                     gStatus.seqFile, gStatus.frame, gStatus.frameCount, gStatus.fps,
                     gStatus.playing, scheduledPlay,

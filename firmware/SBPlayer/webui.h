@@ -3,7 +3,7 @@
 #include <ESPAsyncWebServer.h>
 #include <Update.h>
 #include <LittleFS.h>
-#include <SD.h>
+#include "sd_card.h"
 #include <ETH.h>
 #include <time.h>
 #include <ArduinoJson.h>
@@ -13,6 +13,7 @@
 #include "sd_tools.h"
 
 extern bool ethConnected;
+extern bool ethLinkUp;
 
 // Shared playback state
 struct PlaybackStatus {
@@ -65,6 +66,7 @@ public:
             doc["audio"]         = gStatus.audioFile;
             doc["audio_playing"] = gStatus.audioPlaying;
             doc["eth_ip"]        = ethConnected ? ETH.localIP().toString().c_str() : "";
+            doc["eth_link"]      = ethLinkUp;
             doc["time_epoch"]    = (long)time(nullptr);
             doc["sd"]            = sdStateName();
             doc["name"]          = gDeviceName;
@@ -127,11 +129,11 @@ public:
         // ── Sequences ─────────────────────────────────────────────────────────
         _server.on("/api/sequences", HTTP_GET, [](AsyncWebServerRequest *req){
             JsonDocument doc;
-            bool sdOk = SD.cardType() != CARD_NONE;
+            bool sdOk = SDCard.mounted();
             doc["sd_ok"] = sdOk;
             JsonArray arr = doc["files"].to<JsonArray>();
             if (sdOk) {
-                File dir = SD.open("/sequences");
+                File dir = SDCard.open("/sequences");
                 if (dir) {
                     for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
                         if (!f.isDirectory()) {
@@ -153,7 +155,7 @@ public:
                 char path[128];
                 snprintf(path, sizeof(path), "/playlists/%s",
                          req->getParam("name")->value().c_str());
-                File f = SD.open(path);
+                File f = SDCard.open(path);
                 if (!f) { req->send(404, "application/json", "{\"error\":\"not found\"}"); return; }
                 AsyncResponseStream *resp = req->beginResponseStream("application/json");
                 while (f.available()) resp->write(f.read());
@@ -162,7 +164,7 @@ public:
             } else {
                 JsonDocument doc;
                 JsonArray arr = doc.to<JsonArray>();
-                File dir = SD.open("/playlists");
+                File dir = SDCard.open("/playlists");
                 if (dir) {
                     for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
                         if (!f.isDirectory()) arr.add(f.name());
@@ -184,7 +186,7 @@ public:
                 char path[128];
                 snprintf(path, sizeof(path), "/playlists/%s",
                          req->getParam("name", true)->value().c_str());
-                File f = SD.open(path, FILE_WRITE);
+                File f = SDCard.open(path, FILE_WRITE);
                 if (!f) { req->send(500, "application/json", "{\"error\":\"write failed\"}"); return; }
                 f.write(data, len);
                 f.close();
@@ -303,12 +305,12 @@ public:
                     return;
                 }
                 String part = _upPath + ".part";
-                if (SD.exists(_upPath) && !SD.remove(_upPath)) {
-                    SD.remove(part);
+                if (SDCard.exists(_upPath) && !SDCard.remove(_upPath)) {
+                    SDCard.remove(part);
                     req->send(500, "application/json", "{\"error\":\"could not replace file (in use?)\"}");
                     return;
                 }
-                if (!SD.rename(part, _upPath)) {
+                if (!SDCard.rename(part, _upPath)) {
                     req->send(500, "application/json", "{\"error\":\"rename failed\"}");
                     return;
                 }
@@ -326,16 +328,16 @@ public:
                     int slash = _upPath.lastIndexOf('/');
                     if (slash > 0) {
                         String dir = _upPath.substring(0, slash);
-                        if (!SD.exists(dir)) SD.mkdir(dir);
+                        if (!SDCard.exists(dir)) SDCard.mkdir(dir);
                     }
-                    _upFile = SD.open(_upPath + ".part", FILE_WRITE);
+                    _upFile = SDCard.open(_upPath + ".part", FILE_WRITE);
                     if (!_upFile) { _upFailed = true; return; }
                 }
                 if (_upFailed || !_upFile) return;
                 if (len && _upFile.write(data, len) != len) {
                     _upFailed = true;
                     _upFile.close();
-                    SD.remove(_upPath + ".part");
+                    SDCard.remove(_upPath + ".part");
                     return;
                 }
                 if (final) _upFile.close();
@@ -351,13 +353,13 @@ public:
             doc["state"]  = sdStateName();
             doc["format"] = _fmtName();
             if (gSdState != SD_OK || gSdFormatState == SDFMT_RUNNING) { _sendJson(req, doc); return; }
-            doc["total_mb"] = (uint32_t)(SD.totalBytes() / 1048576ULL);
-            doc["used_mb"]  = (uint32_t)(SD.usedBytes()  / 1048576ULL);
+            doc["total_mb"] = (uint32_t)(SDCard.totalBytes() / 1048576ULL);
+            doc["used_mb"]  = (uint32_t)(SDCard.usedBytes()  / 1048576ULL);
             doc["playing"]  = gStatus.playing ? gStatus.seqFile : "";
             JsonArray dirs = doc["dirs"].to<JsonArray>();
             int budget = 300;                         // cap on files listed
             _listDir(dirs, "/", budget);
-            File root = SD.open("/");
+            File root = SDCard.open("/");
             for (File f = root ? root.openNextFile() : File(); f; f = root.openNextFile()) {
                 if (f.isDirectory()) {
                     String p = String("/") + f.name();
@@ -398,7 +400,7 @@ public:
             if (!_deletablePath(path) || path.length() >= sizeof(gSdDeletePath)) {
                 req->send(400, "application/json", "{\"error\":\"bad path\"}"); return;
             }
-            File f = SD.open(path);
+            File f = SDCard.open(path);
             if (!f)              { req->send(404, "application/json", "{\"error\":\"no such file\"}"); return; }
             if (f.isDirectory()) { f.close(); req->send(400, "application/json", "{\"error\":\"is a folder\"}"); return; }
             f.close();
@@ -538,7 +540,7 @@ private:
 
     // Append {"path":dir,"files":[...]} for the files directly in [dir].
     static void _listDir(JsonArray dirs, const String &dirPath, int &budget) {
-        File dir = SD.open(dirPath);
+        File dir = SDCard.open(dirPath);
         if (!dir || !dir.isDirectory()) { if (dir) dir.close(); return; }
         JsonObject d = dirs.add<JsonObject>();
         d["path"] = dirPath;
@@ -564,7 +566,7 @@ private:
                 }
                 if (!ok) o["problem"] = det.problem;
                 f.close();
-                String audio = fseqAudioFor(det.media);   // SD.exists: after close
+                String audio = fseqAudioFor(det.media);   // SDCard.exists: after close
                 if (det.media[0]) o["media"] = det.media;
                 o["audio"] = audio;
                 continue;

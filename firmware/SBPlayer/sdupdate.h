@@ -12,7 +12,7 @@
 // update. The device restarts after anything was installed.
 #include <Arduino.h>
 #include <LittleFS.h>
-#include <SD.h>
+#include "sd_card.h"
 #include <Update.h>
 #include "config.h"
 
@@ -22,7 +22,7 @@
 
 static void sdUpdateLog(const String &line) {
     Serial.println("[Update] " + line);
-    File log = SD.open(SD_UPDATE_LOG, FILE_APPEND);
+    File log = SDCard.open(SD_UPDATE_LOG, FILE_APPEND);
     if (log) { log.println(line); log.close(); }
 }
 
@@ -30,13 +30,13 @@ static void sdUpdateLog(const String &line) {
 static void sdUpdateRetire(const char *path, const char *suffix) {
     String to = String(path);
     to.replace(".bin", String(".") + suffix + ".bin");
-    SD.remove(to);
-    SD.rename(path, to);
+    SDCard.remove(to);
+    SDCard.rename(path, to);
 }
 
 // Writes one image from the SD card into the partition for `command` (U_FLASH or U_SPIFFS).
 static bool sdUpdateFlash(const char *path, int command) {
-    File f = SD.open(path);
+    File f = SDCard.open(path);
     if (!f) { sdUpdateLog(String(path) + ": cannot open"); return false; }
     size_t size = f.size();
     bool ok = size > 0 && Update.begin(size, command);
@@ -65,11 +65,11 @@ static void sdUpdateRestore(const char *path, const String &s) {
     if (f) { f.print(s); f.close(); }
 }
 
-// Call after SD.begin() and LittleFS.begin(). Restarts the device if anything was installed.
+// Call after sdMount() and LittleFS.begin(). Restarts the device if anything was installed.
 static void applySdUpdates() {
     bool installed = false;
 
-    if (SD.exists(SD_LITTLEFS_FILE)) {
+    if (SDCard.exists(SD_LITTLEFS_FILE)) {
         String config  = sdUpdateKeep(CONFIG_FILE);
         String outputs = sdUpdateKeep(OUTPUTS_FILE);
         LittleFS.end();
@@ -81,7 +81,7 @@ static void applySdUpdates() {
         installed |= ok;
     }
 
-    if (SD.exists(SD_FIRMWARE_FILE)) {
+    if (SDCard.exists(SD_FIRMWARE_FILE)) {
         bool ok = sdUpdateFlash(SD_FIRMWARE_FILE, U_FLASH);
         sdUpdateRetire(SD_FIRMWARE_FILE, ok ? "installed" : "failed");
         installed |= ok;
@@ -89,7 +89,7 @@ static void applySdUpdates() {
 
     if (installed) {
         sdUpdateLog("restarting");
-        SD.end();
+        SDCard.unmount();
         delay(200);
         ESP.restart();
     }

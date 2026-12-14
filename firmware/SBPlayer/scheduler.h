@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <SD.h>
+#include "sd_card.h"
 #include <time.h>
 
 #define SCHEDULE_FILE "/schedule.json"
@@ -42,7 +42,7 @@ public:
     bool bootUntilClock = false;
 
     bool loadSchedule() {
-        File f = SD.open(SCHEDULE_FILE);
+        File f = SDCard.open(SCHEDULE_FILE);
         if (!f) { Serial.println("[Sched] No schedule.json"); return false; }
         JsonDocument doc;
         DeserializationError err = deserializeJson(doc, f);
@@ -79,7 +79,7 @@ public:
             o["end_min"]    = schedule[i].endMin;
             o["playlist"]   = schedule[i].playlist;
         }
-        File f = SD.open(SCHEDULE_FILE, FILE_WRITE);
+        File f = SDCard.open(SCHEDULE_FILE, FILE_WRITE);
         if (!f) return false;
         serializeJson(doc, f);
         f.close();
@@ -89,7 +89,7 @@ public:
     bool loadPlaylist(const char *name) {
         char path[128];
         snprintf(path, sizeof(path), "/playlists/%s", name);
-        File f = SD.open(path);
+        File f = SDCard.open(path);
         if (!f) { Serial.printf("[Sched] Playlist not found: %s\n", path); return false; }
         JsonDocument doc;
         DeserializationError err = deserializeJson(doc, f);
@@ -143,7 +143,7 @@ public:
             if (active) {
                 if (_activeSchedule != i) {
                     _activeSchedule = i;
-                    loadPlaylist(se.playlist);
+                    playlistLoadFailed = !loadPlaylist(se.playlist);
                     playlistIndex = 0;
                 }
                 return true;
@@ -152,6 +152,13 @@ public:
         _activeSchedule = -1;
         return false;
     }
+
+    // The active window's playlist didn't load (missing, or the card failed).
+    bool playlistLoadFailed = false;
+
+    // Load the active window's playlist again on the next checkSchedule()
+    // (after the card was remounted).
+    void forgetActive() { _activeSchedule = -1; playlistLoadFailed = false; }
 
 private:
     int _activeSchedule = -1;

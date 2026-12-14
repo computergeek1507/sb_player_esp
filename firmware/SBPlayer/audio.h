@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
-#include <SD.h>
-#include <AudioFileSourceSD.h>
+#include "sd_card.h"
+#include <AudioFileSourceFS.h>
 #include <AudioGeneratorWAV.h>
 #include <AudioGeneratorMP3.h>
 #include <AudioOutputI2S.h>
@@ -30,12 +30,12 @@ public:
         // Try WAV first, then MP3
         snprintf(path, sizeof(path), "/sequences/%s", name);
         _replaceExt(path, ".wav");
-        if (SD.exists(path)) return _open(path, false);
+        if (SDCard.exists(path)) return _open(path, false);
         _replaceExt(path, ".mp3");
-        if (SD.exists(path)) return _open(path, true);
+        if (SDCard.exists(path)) return _open(path, true);
 
         // Fallback: try exact name given in media field
-        if (SD.exists(mediaFile)) {
+        if (SDCard.exists(mediaFile)) {
             bool isMp3 = strstr(mediaFile, ".mp3") || strstr(mediaFile, ".MP3");
             return _open(mediaFile, isMp3);
         }
@@ -73,13 +73,13 @@ private:
     bool    _running = false;
     bool    _isMp3   = false;
 
-    AudioFileSourceSD  *_src = nullptr;
+    AudioFileSourceFS  *_src = nullptr;
     AudioOutputI2S     *_out = nullptr;
     AudioGeneratorWAV  *_wav = nullptr;
     AudioGeneratorMP3  *_mp3 = nullptr;
 
     bool _open(const char *path, bool mp3) {
-        _src = new AudioFileSourceSD(path);
+        _src = new AudioFileSourceFS(SDCard, path);
         _out = new AudioOutputI2S();
         _out->SetPinout(_bclkPin, _lrclkPin, _dataPin);
         _out->SetGain(_volume / 100.0f);

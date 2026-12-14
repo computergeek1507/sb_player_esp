@@ -1,20 +1,15 @@
 #pragma once
 #include <Arduino.h>
-#include <SD.h>
-#include <SPI.h>
-#include "sd_diskio.h"
-#include "ff.h"
-#include "diskio.h"
+#include "sd_card.h"
 
 // SD card helpers for the web UI's SD Card page: mount with a reason when it
 // fails, FAT32 format, and FSEQ header details.
 //
-// The card is on SPI (Arduino SD library, default pins). exFAT is compiled out
+// The card is in the ESP32-P4-NANO's slot: SDMMC 4-bit on GPIO39-44, powered
+// through GPIO45 (see sd_card.h). exFAT is compiled out
 // of ESP-IDF's FatFs (FF_FS_EXFAT 0), so a card must be FAT32/FAT16 — most
 // cards over 32 GB ship as exFAT and then fail to mount ("unformatted" here).
 
-#define SD_SPI_HZ      4000000        // same as SD.begin()'s default
-#define SD_ALLOC_UNIT  (32 * 1024)    // cluster size used when formatting
 
 enum SdState : uint8_t { SD_OK = 0, SD_NO_CARD, SD_UNFORMATTED };
 enum SdFormatState : uint8_t { SDFMT_IDLE = 0, SDFMT_RUNNING, SDFMT_OK, SDFMT_FAILED };
@@ -32,50 +27,33 @@ inline const char *sdStateName() {
     }
 }
 
-// Does a card answer on SPI at all? (Used when SD.begin() fails, to tell
-// "no card" from "card without a FAT filesystem".)
-inline bool sdCardAnswers() {
-    uint8_t pdrv = sdcard_init(SS, &SPI, SD_SPI_HZ);
-    if (pdrv == 0xFF) return false;
-    bool ok = !(disk_initialize(pdrv) & STA_NOINIT);
-    sdcard_uninit(pdrv);
+// Mount the card; sets gSdState either way.
+inline bool sdMount() {
+    bool ok = SDCard.mount();
+    gSdState = ok                                  ? SD_OK
+             : SDCard.state() == SDC_UNFORMATTED    ? SD_UNFORMATTED
+                                                   : SD_NO_CARD;
+    if (!ok) Serial.printf("[SD] Mount failed: 0x%x\n", (unsigned)SDCard.lastError());
     return ok;
 }
 
-// Mount the card; sets gSdState either way.
-inline bool sdMount() {
-    if (SD.begin(SS, SPI, SD_SPI_HZ)) { gSdState = SD_OK; return true; }
-    gSdState = sdCardAnswers() ? SD_UNFORMATTED : SD_NO_CARD;
-    return false;
+// Unmount and mount the card again, re-initializing it (and power-cycling it
+// through its FET) - for a card that stopped reading back. Nothing on the
+// card may be open.
+inline bool sdRemount() {
+    SDCard.unmount();
+    return sdMount();
 }
 
 // Erase the card and create a fresh FAT32 filesystem (MBR, 32 KB clusters),
-// then mount it. Nothing on the card may be open. Blocks: about a minute for
-// a 64 GB card at 4 MHz SPI (mostly clearing the FAT).
+// leaving it mounted. Nothing on the card may be open. Blocks for a few
+// seconds (longer on big or slow cards).
 inline bool sdFormat() {
-    SD.end();
-    uint8_t pdrv = sdcard_init(SS, &SPI, SD_SPI_HZ);
-    if (pdrv == 0xFF) { sdMount(); return false; }
-    if (disk_initialize(pdrv) & STA_NOINIT) {
-        sdcard_uninit(pdrv);
-        gSdState = SD_NO_CARD;
-        return false;
-    }
-    const UINT workLen = 32 * 1024;     // bigger buffer = fewer, larger writes
-    BYTE *work = (BYTE *)malloc(workLen);
-    FRESULT res = FR_NOT_ENOUGH_CORE;
-    if (work) {
-        char drv[3] = { (char)('0' + pdrv), ':', 0 };
-        // FM_ANY without exFAT: FAT32 (FAT16 on cards under ~2 GB). Two FATs.
-        // No FM_SFD, so FatFs writes an MBR with one partition.
-        MKFS_PARM opt = { (BYTE)FM_ANY, 2, 0, 0, SD_ALLOC_UNIT };
-        res = f_mkfs(drv, &opt, work, workLen);
-        free(work);
-    }
-    sdcard_uninit(pdrv);
-    Serial.printf("[SD] format: %s (FRESULT %d)\n", res == FR_OK ? "done" : "FAILED", (int)res);
-    bool mounted = sdMount();
-    return res == FR_OK && mounted;
+    bool ok = SDCard.format();
+    Serial.printf("[SD] format: %s (0x%x)\n", ok ? "done" : "FAILED", (unsigned)SDCard.lastError());
+    gSdState = SDCard.mounted() ? SD_OK
+             : SDCard.state() == SDC_UNFORMATTED ? SD_UNFORMATTED : SD_NO_CARD;
+    return ok && SDCard.mounted();
 }
 
 // ── FSEQ details ─────────────────────────────────────────────────────────────
@@ -141,9 +119,9 @@ inline String fseqAudioFor(const char *media) {
     int dot = base.lastIndexOf('.');
     if (dot > 0) base = base.substring(0, dot);
     String wav = "/sequences/" + base + ".wav";
-    if (SD.exists(wav)) return wav;
+    if (SDCard.exists(wav)) return wav;
     String mp3 = "/sequences/" + base + ".mp3";
-    if (SD.exists(mp3)) return mp3;
-    if (SD.exists(media)) return String(media);
+    if (SDCard.exists(mp3)) return mp3;
+    if (SDCard.exists(media)) return String(media);
     return String();
 }
