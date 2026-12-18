@@ -15,7 +15,7 @@ Rolling builds of `main`, updated automatically by GitHub Actions on every push:
 - **E1.31 (sACN) output** — up to 8 outputs, unicast or multicast, configurable universe/channel mapping
 - **DDP output** — up to 8 outputs with per-output channel mapping; standard DDP v1 header (offset in bytes 4-7, length in 8-9), offsets counted from the start of the sequence ("keep channel numbers")
 - **Audio playback** — WAV and MP3 via I2S DAC (PCM5102A / UDA1334A), auto-matched from sequence media field
-- **MultiSync** — master mode to keep secondary players frame-synced
+- **MultiSync** — FPP MultiSync master (sequence sync on UDP 32320, broadcast or unicast to up to 16 **Remote IPs** set on the Config page): FPP players in Remote mode, and SB Pixel 16 boards set to FPP Remote, play their own copy of the sequence in step
 - **Scheduler** — time-windowed autoplay with named playlists; repeat and shuffle support
 - **Wired Ethernet** — DHCP or static IP; NTP time sync
 - **Time zone with daylight saving** — pick a zone on the Config page (US zones, UK, Central Europe, Australia Eastern, UTC, a fixed offset, or any POSIX TZ string, saved as `tz` in `config.json`). Schedules and the OLED clock follow it, with or without network time. Configs from before this setting keep their fixed `tz_offset_mins`. **Set from this computer** on the Config page sets the clock (and the RTC) for networks with no time server

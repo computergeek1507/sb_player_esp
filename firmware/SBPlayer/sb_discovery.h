@@ -64,6 +64,7 @@ public:
             if (n <= 0) return;
             char buf[16];
             int len = _udp.read((uint8_t *)buf, sizeof(buf));
+            _udp.clear();   // drop any tail, or parsePacket() never moves on
             if (len < 10 || memcmp(buf, SB_DISCOVERY_MAGIC, 10) != 0) continue;
             char reply[220];
             int r = snprintf(reply, sizeof(reply),
