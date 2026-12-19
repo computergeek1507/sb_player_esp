@@ -4,7 +4,7 @@
 #include <LittleFS.h>
 
 #define FW_VERSION   "1.0.0"   // firmware version, reported by /api/status and discovery
-#define FW_BUILD     7         // bump each released build
+#define FW_BUILD     8         // bump each released build
 
 // "sb-player-A1B2" when the hostname is left at the default, so several players
 // on one network can be told apart; hostname, mDNS name and discovery name.
@@ -62,6 +62,7 @@ struct Config {
     // MultiSync
     bool     multisyncEnabled;
     uint16_t multisyncPort;
+    char     multisyncRemotes[256]; // unicast to these IPs, comma separated (max 16); empty = broadcast
 
     // Ethernet
     bool    ethEnabled;
@@ -100,6 +101,7 @@ inline void configDefaults(Config &c) {
     c.i2sData          = 22;
     c.multisyncEnabled = true;
     c.multisyncPort    = 32320;
+    c.multisyncRemotes[0] = 0;
     c.ethEnabled       = true;
     c.ethPhyAddr       = 1;
     c.ethPowerPin      = 51;
@@ -163,6 +165,7 @@ inline void configFromJson(Config &c, const JsonDocument &doc) {
     if (doc["i2s_data"].is<int>())            c.i2sData          = doc["i2s_data"];
     if (doc["multisync_enabled"].is<bool>())  c.multisyncEnabled = doc["multisync_enabled"];
     if (doc["multisync_port"].is<int>())      c.multisyncPort    = doc["multisync_port"];
+    if (doc["multisync_remotes"].is<const char*>()) strlcpy(c.multisyncRemotes, doc["multisync_remotes"], sizeof(c.multisyncRemotes));
     if (doc["eth_enabled"].is<bool>())        c.ethEnabled       = doc["eth_enabled"];
     if (doc["eth_phy_addr"].is<int>())        c.ethPhyAddr       = doc["eth_phy_addr"];
     if (doc["eth_power_pin"].is<int>())       c.ethPowerPin      = doc["eth_power_pin"];
@@ -193,6 +196,7 @@ inline void configToJson(const Config &c, JsonDocument &doc) {
     doc["i2s_data"]          = c.i2sData;
     doc["multisync_enabled"] = c.multisyncEnabled;
     doc["multisync_port"]    = c.multisyncPort;
+    doc["multisync_remotes"] = c.multisyncRemotes;
     doc["eth_enabled"]       = c.ethEnabled;
     doc["eth_phy_addr"]      = c.ethPhyAddr;
     doc["eth_power_pin"]     = c.ethPowerPin;

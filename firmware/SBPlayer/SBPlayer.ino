@@ -130,7 +130,10 @@ static void _startNetworkServices() {
     // MultiSync master
     if (cfg.multisyncEnabled) {
         msync.begin(cfg.multisyncPort, ethIp);
-        Serial.println("[MultiSync] Ready");
+        int remotes = msync.setRemotes(cfg.multisyncRemotes);
+        if (remotes > 0)       Serial.printf("[MultiSync] Ready, unicast to %d remote(s)\n", remotes);
+        else if (remotes == 0) Serial.println("[MultiSync] Ready, broadcast");
+        else                   Serial.println("[MultiSync] Bad remote IP list - broadcasting");
     }
 }
 
@@ -274,7 +277,7 @@ static void playbackTask(void *) {
                     ddpSenders[i].sendFrame(frameBuf, chanCount,
                                            o.channelStart, o.channelCount);
             }
-            if (cfg.multisyncEnabled) msync.sendSync(frame, gStatus.seqFile);
+            if (cfg.multisyncEnabled) msync.sendSync(frame, stepMs, gStatus.seqFile);
 
             gStatus.frame = frame + 1;
             fpsCounter++;

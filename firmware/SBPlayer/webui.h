@@ -8,6 +8,7 @@
 #include <time.h>
 #include <ArduinoJson.h>
 #include "config.h"
+#include "multisync.h"
 #include "rtc.h"
 #include "scheduler.h"
 #include "sd_tools.h"
@@ -115,9 +116,20 @@ public:
             [](AsyncWebServerRequest *req){},
             nullptr,
             [this](AsyncWebServerRequest *req, uint8_t *data, size_t len, size_t index, size_t total){
+                static String body;          // may arrive in more than one piece
+                if (index == 0) body = "";
+                body.concat((const char *)data, len);
+                if (index + len < total) return;
                 JsonDocument doc;
-                if (deserializeJson(doc, data, len)) {
+                if (deserializeJson(doc, body)) {
                     req->send(400, "application/json", "{\"error\":\"parse\"}");
+                    return;
+                }
+                const char *remotes = doc["multisync_remotes"] | "";
+                IPAddress ips[MAX_SYNC_REMOTES];
+                if (strlen(remotes) >= sizeof(_cfg->multisyncRemotes) ||
+                    MultiSync::parseRemotes(remotes, ips) < 0) {
+                    req->send(400, "application/json", "{\"error\":\"multisync_remotes\"}");
                     return;
                 }
                 configFromJson(*_cfg, doc);
