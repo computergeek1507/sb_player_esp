@@ -12,6 +12,7 @@
 #include "rtc.h"
 #include "scheduler.h"
 #include "sd_tools.h"
+#include "triggers.h"
 
 extern bool ethConnected;
 extern bool ethLinkUp;
@@ -75,8 +76,12 @@ public:
             doc["version"]       = FW_VERSION;
             doc["build"]         = FW_BUILD;
             doc["sd_format"]     = _fmtName();
+            doc["trigger"]       = g_trigStatus;
             _sendJson(req, doc);
         });
+
+        // ── Trigger (Test button / GPIO input simulation) ───────────────────────
+        _server.on("/api/trigger", HTTP_POST, api_trigger);
 
         // ── RTC GET ───────────────────────────────────────────────────────────
         _server.on("/api/rtc", HTTP_GET, [this](AsyncWebServerRequest *req){

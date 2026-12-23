@@ -11,6 +11,19 @@
 extern char gDeviceName[33];
 extern char gMacStr[18];
 
+#define TRIG_COUNT    2
+#define TRIG_NONE     0
+#define TRIG_PLAY     1
+#define TRIG_PLAYLIST 2
+#define TRIG_PRESET   3
+
+struct TriggerCfg {
+    uint8_t action;        // TRIG_*
+    char    file[64];      // TRIG_PLAY: filename under /sequences
+    char    playlist[64];  // TRIG_PLAYLIST: filename under /playlists
+    uint8_t slot;          // TRIG_PRESET: FPP Command Preset slot (1-255)
+};
+
 #define CONFIG_FILE  "/config.json"
 #define OUTPUTS_FILE "/outputs.json"
 
@@ -84,6 +97,11 @@ struct Config {
     // RTC (shares I2C bus with OLED)
     bool rtcEnabled;
     char rtcType[16];   // "DS3231", "DS1307", "PCF8523"
+
+    // Trigger inputs
+    int8_t     trigPin[TRIG_COUNT];  // GPIO, active LOW with internal pull-up; -1 = not wired
+    TriggerCfg trigger[TRIG_COUNT];
+    char       fppHost[64];          // for TRIG_PRESET
 };
 
 // ── Defaults ──────────────────────────────────────────────────────────────────
@@ -117,6 +135,11 @@ inline void configDefaults(Config &c) {
     c.oledScl          = 8;
     c.rtcEnabled = false;
     strlcpy(c.rtcType, "DS3231", sizeof(c.rtcType));
+    for (int i = 0; i < TRIG_COUNT; i++) {
+        c.trigPin[i] = -1;
+        c.trigger[i] = { TRIG_NONE, "", "", 1 };
+    }
+    c.fppHost[0] = 0;
 }
 
 inline void outputsDefaults(OutputsCfg &o) {
@@ -181,6 +204,20 @@ inline void configFromJson(Config &c, const JsonDocument &doc) {
     if (doc["oled_scl"].is<int>())            c.oledScl          = doc["oled_scl"];
     if (doc["rtc_enabled"].is<bool>())     c.rtcEnabled = doc["rtc_enabled"];
     if (doc["rtc_type"].is<const char*>()) strlcpy(c.rtcType, doc["rtc_type"], sizeof(c.rtcType));
+    if (doc["fpp_host"].is<const char*>()) strlcpy(c.fppHost, doc["fpp_host"], sizeof(c.fppHost));
+    if (doc["triggers"].is<JsonArrayConst>()) {
+        int i = 0;
+        for (JsonVariantConst e : doc["triggers"].as<JsonArrayConst>()) {
+            if (i >= TRIG_COUNT) break;
+            TriggerCfg &t = c.trigger[i];
+            c.trigPin[i] = e["pin"]      | (int8_t)-1;
+            t.action     = e["action"]   | (uint8_t)TRIG_NONE;
+            t.slot       = e["slot"]     | (uint8_t)1;
+            strlcpy(t.file,     e["file"]     | "", sizeof(t.file));
+            strlcpy(t.playlist, e["playlist"] | "", sizeof(t.playlist));
+            i++;
+        }
+    }
 }
 
 inline void configToJson(const Config &c, JsonDocument &doc) {
@@ -212,6 +249,17 @@ inline void configToJson(const Config &c, JsonDocument &doc) {
     doc["oled_scl"]          = c.oledScl;
     doc["rtc_enabled"] = c.rtcEnabled;
     doc["rtc_type"]    = c.rtcType;
+    doc["fpp_host"]    = c.fppHost;
+    JsonArray trigArr = doc["triggers"].to<JsonArray>();
+    for (int i = 0; i < TRIG_COUNT; i++) {
+        const TriggerCfg &t = c.trigger[i];
+        JsonObject o = trigArr.add<JsonObject>();
+        o["pin"]      = c.trigPin[i];
+        o["action"]   = t.action;
+        o["file"]     = t.file;
+        o["playlist"] = t.playlist;
+        o["slot"]     = t.slot;
+    }
 }
 
 // ── Outputs JSON ──────────────────────────────────────────────────────────────
@@ -307,3 +355,7 @@ inline bool saveOutputs(const OutputsCfg &o) {
     f.close();
     return true;
 }
+
+// Defined (non-static) in the .ino, so triggers.h can read cfg.trigger[]/
+// trigPin[]/fppHost directly.
+extern Config cfg;

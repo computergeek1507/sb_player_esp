@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SB Player – Inputs</title>
+<style>
+  body{font-family:sans-serif;margin:0;background:#111;color:#eee;padding:16px}
+  h1{margin:0 0 16px;font-size:1.4rem;color:#4af}
+  nav a{color:#4af;margin-right:16px;text-decoration:none;font-size:.9rem}
+  .card{background:#1e1e1e;border-radius:8px;padding:16px;margin-bottom:16px}
+  .row{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:12px}
+  .label{color:#888;font-size:.85rem}
+  .val{font-weight:bold}
+  button{background:#4af;color:#000;border:none;padding:8px 18px;border-radius:5px;cursor:pointer;font-weight:bold;margin:4px 0}
+  button.plain{background:#333;color:#eee}
+  select,input{background:#222;color:#eee;border:1px solid #444;padding:6px;border-radius:4px;width:100%;box-sizing:border-box}
+  .note{font-size:.8rem;color:#888}
+  .hide{display:none}
+  #msg{min-height:1.2em;margin-top:8px}
+</style>
+</head>
+<body>
+<h1>SB Player &ndash; Inputs</h1>
+<nav>
+  <a href="/">Dashboard</a>
+  <a href="/config.html">Config</a>
+  <a href="/outputs.html">Outputs</a>
+  <a href="/sequences.html">Sequences</a>
+  <a href="/playlists.html">Playlists</a>
+  <a href="/schedule.html">Schedule</a>
+  <a href="/sd.html">SD Card</a>
+  <a href="/inputs.html">Inputs</a>
+  <a href="/ota.html">OTA</a>
+</nav>
+
+<div id="inputs"></div>
+
+<div class="card">
+  <div class="row"><span class="label">FPP address <span class="note">(for preset slots)</span></span>
+    <input id="fppHost" style="max-width:220px" placeholder="e.g. 192.168.1.50"></div>
+  <p class="note">A preset slot runs the FPP Command Preset with that slot number (Content Setup &gt;
+    Command Presets in FPP, "Preset Slot" column), like FPP's own "Trigger Command Preset Slot" command.</p>
+</div>
+
+<div class="card">
+  <button onclick="save()">Save</button>
+  <div class="row"><span class="label">Last event</span><span id="last" class="val note">&mdash;</span></div>
+  <div id="msg"></div>
+  <p class="note">Wire a button, PIR or relay contact between an input's GPIO and GND (active LOW, internal
+    pull-up). It fires when the contact closes; holding it closed fires once. A sequence plays over whatever
+    is showing, then the show carries on with no extra setup. A playlist takes over like a schedule window
+    would — once through or looping per its own <code>repeat</code> — and hands back to an active schedule
+    window within about 10 seconds once it ends; it does not resume a boot playlist on its own. Firing again
+    while it plays starts it over. A playlist is a JSON file under <code>/playlists/</code> on the SD card,
+    e.g. <code>{"repeat":true,"entries":["show1.fseq","show2.fseq"]}</code> &mdash; the same format
+    <a href="https://github.com/computergeek1507/sb_pixel_16">SBPixel16</a> uses for its own playlist triggers.</p>
+</div>
+
+<script>
+const N = 2;
+const el = id => document.getElementById(id);
+
+el('inputs').innerHTML = Array.from({length: N}, (_, i) => `
+<div class="card">
+  <h3 style="margin:0 0 8px;font-size:1rem">Input ${i + 1}</h3>
+  <div class="row"><span class="label">GPIO pin <span class="note">(blank/-1 = not wired)</span></span>
+    <input id="pin${i}" type="number" style="max-width:90px" value="-1"></div>
+  <div class="row"><span class="label">When it closes</span>
+    <select id="act${i}" style="max-width:220px" onchange="show(${i})">
+      <option value="0">Do nothing</option>
+      <option value="1">Play a sequence from the SD card</option>
+      <option value="2">Start a playlist</option>
+      <option value="3">Run an FPP preset slot</option>
+    </select>
+  </div>
+  <div class="row hide" id="fileRow${i}"><span class="label">Sequence</span><select id="file${i}" style="max-width:220px"></select></div>
+  <div class="row hide" id="playlistRow${i}"><span class="label">Playlist</span><select id="playlist${i}" style="max-width:220px"></select></div>
+  <div class="row hide" id="slotRow${i}"><span class="label">Preset slot</span><input id="slot${i}" type="number" min="1" max="255" value="1" style="max-width:90px"></div>
+  <div class="row"><span class="note">Fires the saved setting now, as if the input closed.</span>
+    <button class="plain" onclick="test(${i})">Test</button></div>
+</div>`).join('');
+
+function show(i) {
+  const a = el('act' + i).value;
+  el('fileRow' + i).classList.toggle('hide', a !== '1');
+  el('playlistRow' + i).classList.toggle('hide', a !== '2');
+  el('slotRow' + i).classList.toggle('hide', a !== '3');
+}
+
+function fillSelect(id, options, chosen) {
+  const opts = options.slice();
+  if (chosen && !opts.includes(chosen)) opts.unshift(chosen);
+  el(id).innerHTML = (opts.length ? '' : '<option value="">(none on the SD card)</option>') +
+    opts.map(f => `<option value="${f}">${f}${options.includes(f) ? '' : ' (missing)'}</option>`).join('');
+  el(id).value = chosen || opts[0] || '';
+}
+
+function load() {
+  Promise.all([
+    fetch('/api/config').then(r => r.json()),
+    fetch('/api/sequences').then(r => r.json()).catch(() => ({ files: [] })),
+    fetch('/api/playlists').then(r => r.json()).catch(() => []),
+  ]).then(([c, sd, pl]) => {
+    el('fppHost').value = c.fpp_host || '';
+    const files = sd.files || [];
+    const trig = c.triggers || [];
+    for (let i = 0; i < N; i++) {
+      const t = trig[i] || {};
+      el('pin' + i).value = (t.pin === undefined ? -1 : t.pin);
+      el('act' + i).value = String(t.action || 0);
+      el('slot' + i).value = t.slot || 1;
+      fillSelect('file' + i, files, t.file);
+      fillSelect('playlist' + i, pl, t.playlist);
+      show(i);
+    }
+  }).catch(() => el('msg').textContent = 'Could not load the settings.');
+}
+
+function poll() {
+  fetch('/api/status').then(r => r.json()).then(d => {
+    el('last').textContent = d.trigger || '\u2014';
+  }).catch(() => {});
+}
+
+function save() {
+  const triggers = Array.from({length: N}, (_, i) => ({
+    pin: parseInt(el('pin' + i).value, 10),
+    action: +el('act' + i).value,
+    file: el('file' + i).value,
+    playlist: el('playlist' + i).value,
+    slot: Math.min(255, Math.max(1, parseInt(el('slot' + i).value, 10) || 1)),
+  }));
+  const body = { fpp_host: el('fppHost').value.trim(), triggers };
+  return fetch('/api/config', { method: 'POST', headers: {'Content-Type': 'application/json'},
+                                body: JSON.stringify(body) })
+    .then(r => r.json().then(j => {
+      if (!r.ok) throw new Error(j.error || r.status);
+      el('msg').textContent = 'Saved. Reboot to apply a changed GPIO pin.';
+      return true;
+    }))
+    .catch(e => { el('msg').textContent = 'Save failed: ' + e.message; return false; });
+}
+
+function test(i) {
+  save().then(ok => {
+    if (!ok) return;
+    fetch('/api/trigger?input=' + (i + 1), { method: 'POST' })
+      .then(() => { el('msg').textContent = 'Saved and fired input ' + (i + 1) + '.'; setTimeout(poll, 300); setTimeout(poll, 1500); })
+      .catch(() => el('msg').textContent = 'Could not fire it.');
+  });
+}
+
+load(); poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>

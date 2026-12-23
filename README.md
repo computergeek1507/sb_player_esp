@@ -17,6 +17,7 @@ Rolling builds of `main`, updated automatically by GitHub Actions on every push:
 - **Audio playback** — WAV and MP3 via I2S DAC (PCM5102A / UDA1334A), auto-matched from sequence media field
 - **MultiSync** — FPP MultiSync master (sequence sync on UDP 32320, broadcast or unicast to up to 16 **Remote IPs** set on the Config page): FPP players in Remote mode, and SB Pixel 16 boards set to FPP Remote, play their own copy of the sequence in step
 - **Scheduler** — time-windowed autoplay with named playlists; repeat and shuffle support
+- **Trigger inputs** — two GPIOs that play a sequence, start a playlist, or tell an FPP to run a Command Preset slot, the same way SBPixel16's trigger inputs do
 - **Wired Ethernet** — DHCP or static IP; NTP time sync
 - **Time zone with daylight saving** — pick a zone on the Config page (US zones, UK, Central Europe, Australia Eastern, UTC, a fixed offset, or any POSIX TZ string, saved as `tz` in `config.json`). Schedules and the OLED clock follow it, with or without network time. Configs from before this setting keep their fixed `tz_offset_mins`. **Set from this computer** on the Config page sets the clock (and the RTC) for networks with no time server
 - **WiFi AP** — always-on access point for configuration (`SB-Player` / `sbplayer` by default)
@@ -39,9 +40,10 @@ firmware/SBPlayer/       Arduino sketch and headers
   oled.h                 SSD1306 OLED driver
   rtc.h                  RTC abstraction (DS3231/DS1307/PCF8523)
   sdupdate.h             Firmware / web pages update from the SD card at boot
+  triggers.h             GPIO trigger inputs + FPP Command Preset POST
   webui.h                Async HTTP + WebSocket API and web UI
   data/                  LittleFS web pages (config, outputs, sequences,
-                          playlists, schedule, OTA)
+                          playlists, schedule, SD card, inputs, OTA)
 
 hardware/                KiCad ( PCB project (ESP32-P4 + OLED, I2S audio and RTC carrier)
   ESP32-P4_OLED.*        Schematic, PCB, project files
@@ -122,6 +124,31 @@ Example `playlists/default.json`:
 ```json
 { "repeat": true, "shuffle": false, "entries": ["show1.fseq", "show2.fseq"] }
 ```
+
+## Trigger Inputs
+
+Two GPIOs (`trigPin[0]`/`trigPin[1]`, `-1` = not wired — wire a button, PIR or relay contact between the pin
+and GND, active LOW with the internal pull-up) each fire a configured action when the contact closes
+(debounced, once per press), set on the **Inputs** page or in `config.json`'s `triggers` array:
+
+- **play a sequence** from the SD card (`action` 1, `file`): plays over whatever is showing, exactly like
+  `POST /api/play` — nothing extra needed for the interrupted show to carry on once it ends.
+- **start a playlist** (`action` 2, `playlist`): takes over like a schedule window would — once through, or
+  looping per the playlist's own `"repeat"` — and hands back to an active schedule window within about 10
+  seconds once it ends; it does not resume a boot playlist on its own.
+- **run an FPP preset slot** (`action` 3, `slot` 1-255): `POST http://<fpp_host>/api/command` with FPP's
+  *Trigger Command Preset Slot* command.
+
+Firing an input again while its action is still running starts it over. A changed GPIO pin needs a reboot.
+
+```json
+{ "fpp_host": "192.168.1.50",
+  "triggers": [ { "pin": 4, "action": 1, "file": "door.fseq", "playlist": "", "slot": 1 },
+                { "pin": 5, "action": 2, "file": "", "playlist": "halloween.json", "slot": 1 } ] }
+```
+
+`/api/status` reports `trigger`, the last event, e.g. "Input 1: playing door.fseq". `POST /api/trigger?input=1|2`
+fires an input as if it closed (the **Inputs** page's Test button).
 
 ## SB Card Builder
 
@@ -208,8 +235,10 @@ All pins are configurable via the web UI.
 | `/playlists.html` | Manage playlists |
 | `/schedule.html` | Time-based schedule editor |
 | `/sd.html` | SD card: space, every file with sequence details (length, frames, FPS, channels, audio, why a sequence won't play), delete, FAT32 format |
+| `/inputs.html` | Trigger input configuration |
 | `/ota.html` | OTA firmware update |
 | `/api/status` | JSON playback status (also pushed via WebSocket `/ws`) |
+| `/api/trigger?input=1\|2` | `POST` — fire a trigger input as if it closed |
 | `/api/files?path=...` | POST one file (multipart) to the SD card: `/sequences/*.fseq` `.wav` `.mp3`, `/playlists/*.json`, `/schedule.json`, `/outputs.json`. Written to `<path>.part` and swapped in when complete; POST `/api/reboot` afterwards. Used by SB Show Builder's *Upload to devices* |
 | `/api/sd/files` | GET card state (`ok` / `no card` / `unformatted`), space, and the files in the root and each folder one level down, with FSEQ details |
 | `/api/sd/delete?path=...` | POST: delete one file (root or one folder down). If it's the playing sequence or its audio, playback stops first and the playlist moves on |

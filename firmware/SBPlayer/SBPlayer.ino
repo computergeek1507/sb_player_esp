@@ -18,6 +18,7 @@
 #include "sdupdate.h"
 #include "webui.h"
 #include "sb_discovery.h"
+#include "triggers.h"
 
 // ── Globals shared with webui.h ───────────────────────────────────────────────
 PlaybackStatus gStatus;
@@ -34,7 +35,7 @@ volatile bool    gSdInstallPending = false;
 volatile bool    gSdInstallOk      = false;
 
 // ── Subsystem objects ─────────────────────────────────────────────────────────
-static Config      cfg;
+Config              cfg;   // non-static: triggers.h reads cfg.trigger[]/trigPin[]/fppHost directly
 static OutputsCfg  outputs;
 static FseqPlayer  fseq;
 static AudioPlayer audio;
@@ -392,6 +393,7 @@ void setup() {
 
     scheduler.loadSchedule();
     webui.begin(cfg, outputs, scheduler, &rtcClock);
+    setupTriggers();
 
     fseqMutex    = xSemaphoreCreateMutex();
     seqDoneQueue = xQueueCreate(4, sizeof(uint8_t));
@@ -410,6 +412,38 @@ static bool     scheduledPlay = false;
 static bool     bootPlay      = false;   // playing scheduler.bootPlaylist (no clock needed)
 static bool     bootChecked   = false;
 static bool     rtcNtpSynced  = false;
+
+// ── Trigger inputs (see triggers.h) ───────────────────────────────────────────
+
+// Plays over whatever is showing, exactly like POST /api/play (which this is
+// the same as): scheduledPlay/bootPlay and the scheduler are left alone, so
+// whatever was chaining before resumes on its own once this file ends and the
+// playlist/schedule machinery below sees gStatus.playing go false again.
+bool startTriggeredPlay(const char *file) {
+    strlcpy(gPlayCmd.file, file, sizeof(gPlayCmd.file));
+    gPlayCmd.stop   = false;
+    gPlayCmdPending = true;
+    return true;
+}
+
+// Takes over like a schedule window would: loads the named playlist into the
+// scheduler and lets the normal nextSequence() chaining in loop() play it, one
+// entry per seqDoneQueue "done" event, looping if the playlist says so.
+// forgetActive() makes the next checkSchedule() reload the real window's
+// playlist fresh, since loadPlaylist() below just overwrote it; clearing
+// bootPlay stops the boot playlist from fighting this once it ends.
+bool startTriggeredPlaylist(const char *playlistName) {
+    if (!scheduler.loadPlaylist(playlistName)) return false;
+    const char *first = scheduler.nextSequence();
+    if (!first) return false;          // empty playlist
+    scheduler.forgetActive();
+    scheduledPlay = true;
+    bootPlay      = false;
+    strlcpy(gPlayCmd.file, first, sizeof(gPlayCmd.file));
+    gPlayCmd.stop   = false;
+    gPlayCmdPending = true;
+    return true;
+}
 
 // ── SD card work requested by the web UI (format / delete) ───────────────────
 // Runs here, not in the web task: playback must stop first when the file is in
@@ -596,6 +630,7 @@ void loop() {
     sdRetryMount();
     ethDhcpWatchdog();
     discovery.poll();
+    checkTriggers();
 
     // done: 1 = a sequence finished, 2 = one failed to open, 3 = the card
     // stopped reading mid-sequence. A read failure, or a whole pass of open
