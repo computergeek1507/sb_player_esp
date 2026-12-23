@@ -392,6 +392,83 @@ public:
                 if (final) _upFile.close();
             });
 
+        // ── FPP Connect compatibility (xLights) ────────────────────────────────
+        // Add this board in xLights as an "FPP" controller by IP, and FPP
+        // Connect's upload dialog can push .fseq files to it directly - the
+        // same minimal subset of FPP's API WLED's FSEQ usermod implements for
+        // the same reason. Upload is a raw body (not multipart), unlike
+        // /api/files above: that's what xLights actually sends.
+        _server.on("/api/system/status", HTTP_GET, [](AsyncWebServerRequest *req){
+            JsonDocument doc;
+            doc["fppd"]              = "running";
+            doc["status"]            = gStatus.playing ? 1 : 0;
+            doc["status_name"]       = gStatus.playing ? "playing" : "idle";
+            doc["sequence_filename"] = gStatus.seqFile;
+            doc["current_sequence"]  = gStatus.seqFile;
+            JsonObject mqtt = doc["MQTT"].to<JsonObject>();
+            mqtt["configured"] = false;
+            _sendJson(req, doc);
+        });
+
+        _server.on("/api/system/info", HTTP_GET, [](AsyncWebServerRequest *req){
+            JsonDocument doc;
+            doc["HostName"]     = gDeviceName;
+            doc["Platform"]     = "ESPixelStick";
+            doc["Variant"]      = "ESPixelStick-ESP32";
+            doc["Mode"]         = "remote";
+            doc["majorVersion"] = 4;
+            doc["minorVersion"] = 0;
+            doc["typeId"]       = 195;
+            doc["UUID"]         = gMacStr;
+            JsonArray ips = doc["IPS"].to<JsonArray>();
+            if (ethConnected) ips.add(ETH.localIP().toString());
+            _sendJson(req, doc);
+        });
+
+        _server.on("/fpp", HTTP_POST,
+            [this](AsyncWebServerRequest *req){
+                if (_fppFailed || _fppPath.isEmpty()) {
+                    req->send(400, "text/plain", "Upload failed");
+                    return;
+                }
+                strlcpy(gSdInstallPath, _fppPath.c_str(), sizeof(gSdInstallPath));
+                gSdInstallOk      = false;
+                gSdInstallPending = true;
+                for (int i = 0; i < 500 && gSdInstallPending; i++) delay(10);
+                if (gSdInstallPending || !gSdInstallOk) {
+                    req->send(500, "text/plain", "Upload failed");
+                    _fppPath = "";
+                    return;
+                }
+                Serial.printf("[FPP] wrote %s\n", _fppPath.c_str());
+                _fppPath = "";
+                req->send(200, "text/plain", "Upload complete");
+            },
+            nullptr,
+            [this](AsyncWebServerRequest *req, uint8_t *data, size_t len, size_t index, size_t total){
+                if (index == 0) {
+                    if (_fppFile) _fppFile.close();
+                    _fppFailed = false;
+                    String name = req->hasParam("filename") ? req->getParam("filename")->value() : "";
+                    int slash = name.lastIndexOf('/');
+                    if (slash >= 0) name = name.substring(slash + 1);   // xLights may send a full path
+                    if (!_safeUploadName(name) || !name.endsWith(".fseq")) { _fppFailed = true; return; }
+                    if (gSdState != SD_OK || gSdFormatState == SDFMT_RUNNING) { _fppFailed = true; return; }
+                    if (!SDCard.exists("/sequences")) SDCard.mkdir("/sequences");
+                    _fppPath = "/sequences/" + name;
+                    _fppFile = SDCard.open(_fppPath + ".part", FILE_WRITE);
+                    if (!_fppFile) { _fppFailed = true; _fppPath = ""; return; }
+                }
+                if (_fppFailed || !_fppFile) return;
+                if (len && _fppFile.write(data, len) != len) {
+                    _fppFailed = true;
+                    _fppFile.close();
+                    SDCard.remove(_fppPath + ".part");
+                    return;
+                }
+                if (index + len >= total) _fppFile.close();
+            });
+
         // ── Files: download one file from the SD card ─────────────────────────
         // GET /api/sd/download?path=/sequences/show.fseq — any file in the root
         // or one folder down (what /api/sd/files lists), as an attachment.
@@ -577,6 +654,10 @@ private:
     const char *_upError = nullptr;   // why _upFailed, for the reply
     uint32_t _upOffset = 0;           // where this request's data starts
     uint32_t _upBytes  = 0;           // bytes this request wrote
+
+    File   _fppFile;                  // POST /fpp (FPP Connect compatibility)
+    String _fppPath;
+    bool   _fppFailed = false;
 
     static uint32_t _param(AsyncWebServerRequest *req, const char *name, uint32_t dflt) {
         return req->hasParam(name) ? (uint32_t)strtoul(req->getParam(name)->value().c_str(), nullptr, 10)

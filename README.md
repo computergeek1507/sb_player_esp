@@ -243,6 +243,8 @@ All pins are configurable via the web UI.
 | `/api/sd/files` | GET card state (`ok` / `no card` / `unformatted`), space, and the files in the root and each folder one level down, with FSEQ details |
 | `/api/sd/delete?path=...` | POST: delete one file (root or one folder down). If it's the playing sequence or its audio, playback stops first and the playlist moves on |
 | `/api/sd/format?confirm=yes` | POST: erase the card and format it FAT32 (32 KB clusters). Runs in the background; `/api/status` → `sd_format`: `running` → `ok` / `failed` |
+| `/api/system/status`, `/api/system/info` | GET — minimal FPP-compatible status/info JSON, so xLights' **FPP Connect** (add this board as an "FPP" controller by IP) recognizes it |
+| `/fpp?filename=name.fseq` | POST — raw body (not multipart) upload to `/sequences/`, what FPP Connect's upload actually sends. Same `.part`-and-swap safety as `/api/files` |
 
 ## License
 
