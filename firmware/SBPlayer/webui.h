@@ -39,11 +39,11 @@ extern volatile bool     gPlayCmdPending;
 extern volatile bool     gRebootPending;
 
 // Test pattern (POST /api/test) - see applyTestPattern() in the .ino.
-// 0 off, 1 red, 2 green, 3 blue, 4 white, 5 rainbow, 6 cycle outputs.
+// 0 off, 1 red, 2 green, 3 blue, 4 white, 5 rainbow.
 extern uint8_t  g_testMode;
-extern uint32_t g_testChannels;   // channel buffer the test fills and sends
-extern uint8_t  g_testCycleIdx;   // mode 6: active output (0-based)
-extern char     g_testCycleLabel[40];
+extern uint32_t g_testChannels;      // channel buffer the test fills and sends
+extern int32_t  g_testOutput;        // -1 = all outputs; else one output's index
+extern char     g_testOutputLabel[40];
 
 // Helper: serialize a JsonDocument directly into an HTTP response stream
 static void _sendJson(AsyncWebServerRequest *req, JsonDocument &doc, int code = 200) {
@@ -86,14 +86,8 @@ public:
             doc["trigger"]       = g_trigStatus;
             doc["test_mode"]         = g_testMode;
             doc["test_channels"]     = g_testChannels;
-            doc["test_cycle"]        = g_testCycleIdx;
-            doc["test_cycle_label"]  = g_testCycleLabel;
-            {
-                uint8_t enabledOutputs = 0;
-                for (int i = 0; i < _outputs->e131Count; i++) if (_outputs->e131[i].enabled) enabledOutputs++;
-                for (int i = 0; i < _outputs->ddpCount;  i++) if (_outputs->ddp[i].enabled)  enabledOutputs++;
-                doc["test_cycle_total"] = enabledOutputs;
-            }
+            doc["test_output"]       = g_testOutput;
+            doc["test_output_label"] = g_testOutputLabel;
             _sendJson(req, doc);
         });
 
@@ -101,13 +95,16 @@ public:
         _server.on("/api/trigger", HTTP_POST, api_trigger);
 
         // ── Test pattern ──────────────────────────────────────────────────────
-        // POST /api/test {"mode":0-6,"channels":N} - fills a channel buffer with
-        // a test pattern and sends it to every enabled E1.31/DDP output, the same
-        // way a playing sequence would. Overrides playback until mode is set back
-        // to 0. "channels" (optional) is the buffer size; it must cover an
-        // output's channelStart+channelCount for that output to receive anything.
-        // Modes: 0 off, 1 red, 2 green, 3 blue, 4 white, 5 rainbow,
-        // 6 cycle outputs (1s each; the first enabled output is blue, the rest red).
+        // POST /api/test {"mode":0-5,"channels":N,"output":-1|i} - fills a channel
+        // buffer with a test pattern and sends it to every enabled E1.31/DDP
+        // output, the same way a playing sequence would. Overrides playback
+        // until mode is set back to 0. "channels" (optional) is the buffer size;
+        // it must cover an output's channelStart+channelCount for that output
+        // to receive anything. "output" (optional, default -1 = all outputs)
+        // selects one configured output by its combined index - E1.31 outputs
+        // first, then DDP, in the order /api/outputs lists them - so only that
+        // output's channel range lights up; everything else stays dark.
+        // Modes: 0 off, 1 red, 2 green, 3 blue, 4 white, 5 rainbow.
         _server.on("/api/test", HTTP_POST,
             [](AsyncWebServerRequest *req){},
             nullptr,
@@ -117,8 +114,8 @@ public:
                     req->send(400, "application/json", "{\"error\":\"parse\"}"); return;
                 }
                 long mode = doc["mode"] | -1L;
-                if (mode < 0 || mode > 6) {
-                    req->send(400, "application/json", "{\"error\":\"mode must be 0-6\"}"); return;
+                if (mode < 0 || mode > 5) {
+                    req->send(400, "application/json", "{\"error\":\"mode must be 0-5\"}"); return;
                 }
                 long channels = doc["channels"] | -1L;
                 if (channels >= 0) {
@@ -129,6 +126,14 @@ public:
                         return;
                     }
                     g_testChannels = (uint32_t)channels;
+                }
+                if (doc["output"].is<long>()) {
+                    long out = doc["output"].as<long>();
+                    long total = (long)_outputs->e131Count + (long)_outputs->ddpCount;
+                    if (out < -1 || out >= total) {
+                        req->send(400, "application/json", "{\"error\":\"bad output index\"}"); return;
+                    }
+                    g_testOutput = (int32_t)out;
                 }
                 if (mode != 0 && g_testMode == 0 && gStatus.playing) {
                     gPlayCmd.stop   = true;

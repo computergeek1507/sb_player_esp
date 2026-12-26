@@ -49,8 +49,8 @@ char gMacStr[18]     = {0};
 // Test pattern (POST /api/test, webui.h); applied in playbackTask below.
 uint8_t  g_testMode          = 0;
 uint32_t g_testChannels      = 150;   // default: 50 RGB pixels
-uint8_t  g_testCycleIdx      = 0;
-char     g_testCycleLabel[40] = {0};
+int32_t  g_testOutput        = -1;    // -1 = all outputs; else one output's index
+char     g_testOutputLabel[40] = {0};
 static OledDisplay oled;
 static RtcClock    rtcClock;
 static Scheduler   scheduler;
@@ -201,12 +201,17 @@ static void stopPlayback() {
 // ── Test pattern ──────────────────────────────────────────────────────────────
 #define TEST_REFRESH_MS 40     // ~25fps, fast enough to animate and to keep a
                                 // receiver's own data-timeout from blanking it
-#define TEST_CYCLE_MS   1000   // mode 6: ms each output stays lit
 
-static uint32_t s_testCycleTimer = 0;
-
-static void testFillSolid(uint8_t *buf, uint32_t n, uint8_t r, uint8_t g, uint8_t b) {
-    for (uint32_t c = 0; c + 2 < n; c += 3) { buf[c] = r; buf[c + 1] = g; buf[c + 2] = b; }
+// Fills [chStart, chStart+chCount) of a buffer of size n (chCount 0 = to the
+// end, same convention as E131Sender/DDPSender::sendFrame), leaving the rest
+// at whatever memset() put there (callers start every frame with memset(0)).
+static void testFillSolid(uint8_t *buf, uint32_t n, uint32_t chStart, uint32_t chCount,
+                           uint8_t r, uint8_t g, uint8_t b) {
+    if (chStart >= n) return;
+    uint32_t count = (chCount == 0 || chStart + chCount > n) ? (n - chStart) : chCount;
+    for (uint32_t c = 0; c + 2 < count; c += 3) {
+        buf[chStart + c + 0] = r; buf[chStart + c + 1] = g; buf[chStart + c + 2] = b;
+    }
 }
 
 // Simple full-saturation HSV -> RGB, same as SBPixel16's.
@@ -225,72 +230,64 @@ static void testHsv2rgb(uint8_t h, uint8_t v, uint8_t &r, uint8_t &g, uint8_t &b
     }
 }
 
-static void testFillRainbow(uint8_t *buf, uint32_t n) {
+static void testFillRainbow(uint8_t *buf, uint32_t n, uint32_t chStart, uint32_t chCount) {
     static uint8_t hue = 0;
-    for (uint32_t c = 0; c + 2 < n; c += 3) {
-        uint8_t r, g, b;
-        testHsv2rgb((uint8_t)(hue + (c / 3) * 8), 200, r, g, b);
-        buf[c] = r; buf[c + 1] = g; buf[c + 2] = b;
+    if (chStart < n) {
+        uint32_t count = (chCount == 0 || chStart + chCount > n) ? (n - chStart) : chCount;
+        for (uint32_t c = 0; c + 2 < count; c += 3) {
+            uint8_t r, g, b;
+            testHsv2rgb((uint8_t)(hue + (c / 3) * 8), 200, r, g, b);
+            buf[chStart + c + 0] = r; buf[chStart + c + 1] = g; buf[chStart + c + 2] = b;
+        }
     }
     hue++;
 }
 
-// Mode 6: light one enabled output at a time for TEST_CYCLE_MS, cycling through
-// all of them (E1.31 outputs, then DDP outputs, in their configured order). The
-// first one is blue, every other one red, so it's always identifiable at a glance.
-static void testFillCycle(uint8_t *buf, uint32_t n) {
-    memset(buf, 0, n);
-    uint8_t enabledCount = 0;
-    for (int i = 0; i < outputs.e131Count; i++) if (outputs.e131[i].enabled) enabledCount++;
-    for (int i = 0; i < outputs.ddpCount;  i++) if (outputs.ddp[i].enabled)  enabledCount++;
-    if (enabledCount == 0) { g_testCycleLabel[0] = 0; return; }
-
-    uint32_t now = millis();
-    if (now - s_testCycleTimer >= TEST_CYCLE_MS) {
-        s_testCycleTimer = now;
-        g_testCycleIdx = (g_testCycleIdx + 1) % enabledCount;
-    }
-
-    uint8_t  idx = 0;
-    uint32_t chStart = 0, chCount = 0;
+// g_testOutput >= 0 selects one configured output (E1.31 outputs first, then
+// DDP, in their configured order - same combined index /api/outputs' arrays
+// use) so the pattern only lights that output's channel range; -1 (default)
+// fills the whole buffer, i.e. every output at once.
+static bool testOutputRange(int32_t outIdx, uint32_t &chStart, uint32_t &chCount,
+                             char *label, size_t labelSz) {
+    if (outIdx < 0) return false;
+    uint32_t idx = 0;
     for (int i = 0; i < outputs.e131Count; i++) {
-        if (!outputs.e131[i].enabled) continue;
-        if (idx == g_testCycleIdx) {
+        if (idx == (uint32_t)outIdx) {
             chStart = outputs.e131[i].channelStart;
             chCount = outputs.e131[i].channelCount;
-            snprintf(g_testCycleLabel, sizeof(g_testCycleLabel),
-                     "E1.31 universe %u", outputs.e131[i].universeStart);
+            if (label) snprintf(label, labelSz, "E1.31 universe %u", outputs.e131[i].universeStart);
+            return true;
         }
         idx++;
     }
     for (int i = 0; i < outputs.ddpCount; i++) {
-        if (!outputs.ddp[i].enabled) continue;
-        if (idx == g_testCycleIdx) {
+        if (idx == (uint32_t)outIdx) {
             chStart = outputs.ddp[i].channelStart;
             chCount = outputs.ddp[i].channelCount;
-            snprintf(g_testCycleLabel, sizeof(g_testCycleLabel), "DDP %s", outputs.ddp[i].ip);
+            if (label) snprintf(label, labelSz, "DDP %s", outputs.ddp[i].ip);
+            return true;
         }
         idx++;
     }
-    if (chStart >= n) return;
-    uint32_t count = (chCount == 0 || chStart + chCount > n) ? (n - chStart) : chCount;
-    uint8_t r = (g_testCycleIdx == 0) ? 0 : 255, b = (g_testCycleIdx == 0) ? 255 : 0;
-    for (uint32_t c = 0; c + 2 < count; c += 3) {
-        buf[chStart + c + 0] = r;
-        buf[chStart + c + 1] = 0;
-        buf[chStart + c + 2] = b;
-    }
+    return false;   // out of range: treat as "nothing selected", stay dark
 }
 
 static void applyTestPattern(uint8_t *buf, uint32_t n) {
+    memset(buf, 0, n);
+    uint32_t chStart = 0, chCount = 0;   // 0,0 = the whole buffer, unless narrowed below
+    if (g_testOutput >= 0) {
+        if (!testOutputRange(g_testOutput, chStart, chCount, g_testOutputLabel, sizeof(g_testOutputLabel)))
+            return;                      // bad/stale output index: nothing to light
+    } else {
+        g_testOutputLabel[0] = 0;
+    }
     switch (g_testMode) {
-        case 1: testFillSolid(buf, n, 255, 0, 0);     break;
-        case 2: testFillSolid(buf, n, 0, 255, 0);     break;
-        case 3: testFillSolid(buf, n, 0, 0, 255);     break;
-        case 4: testFillSolid(buf, n, 255, 255, 255); break;
-        case 5: testFillRainbow(buf, n);              break;
-        case 6: testFillCycle(buf, n);                break;
-        default: memset(buf, 0, n);                   break;
+        case 1: testFillSolid(buf, n, chStart, chCount, 255, 0, 0);     break;
+        case 2: testFillSolid(buf, n, chStart, chCount, 0, 255, 0);     break;
+        case 3: testFillSolid(buf, n, chStart, chCount, 0, 0, 255);     break;
+        case 4: testFillSolid(buf, n, chStart, chCount, 255, 255, 255); break;
+        case 5: testFillRainbow(buf, n, chStart, chCount);              break;
+        default: break;
     }
 }
 
@@ -316,11 +313,6 @@ static void playbackTask(void *) {
             }
         }
 
-        static uint8_t s_prevTestMode = 0;
-        if (g_testMode != s_prevTestMode) {
-            if (g_testMode == 6) { g_testCycleIdx = 0; s_testCycleTimer = millis(); }
-            s_prevTestMode = g_testMode;
-        }
         if (g_testMode != 0) {
             if (g_testChannels > frameBufSz) {
                 free(frameBuf);

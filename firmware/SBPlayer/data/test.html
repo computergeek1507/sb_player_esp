@@ -43,16 +43,17 @@
   <div class="row">
     <span>Channels</span>
     <input type="number" id="channels" min="3" max="16384" value="150">
+    <span>Output</span>
+    <select id="output"><option value="-1">All outputs</option></select>
   </div>
   <div class="hint">Sends a test pattern to every enabled E1.31/DDP output on the
     <a href="/outputs.html" style="color:#4af">Outputs</a> page, the same way a playing sequence
     would &mdash; no SD card or sequence needed. Overrides playback until turned off.
     <b>Channels</b> is the size of the buffer being filled; raise it to cover your
     outputs' channel ranges, or they won't receive anything.
-    <b>Cycle Outputs</b> lights one enabled output at a time, 1s each (E1.31 first, then
-    DDP, in the order they're listed on the Outputs page) &mdash; the first one blue,
-    every other one red, so you can tell which physical destination each output
-    entry actually reaches.</div>
+    <b>Output</b> narrows the pattern to just one configured output (handy for telling
+    which physical destination it actually reaches) instead of all of them at once -
+    it must be enabled on the Outputs page to receive anything.</div>
 </div>
 
 <div id="status"></div>
@@ -60,7 +61,7 @@
 <script>
 const MODES = [
   [0, 'OFF'], [1, 'RED'], [2, 'GREEN'], [3, 'BLUE'],
-  [4, 'WHITE'], [5, 'RAINBOW'], [6, 'CYCLE OUTPUTS'],
+  [4, 'WHITE'], [5, 'RAINBOW'],
 ];
 let curMode = 0;
 
@@ -77,20 +78,40 @@ function send(body) {
 }
 
 function channels() { return Number(el('channels').value) || 150; }
+function output()   { return Number(el('output').value); }
 
 for (const [m, name] of MODES) {
   const b = document.createElement('button');
   b.textContent = name;
   b.dataset.mode = m;
   if (m === 0) b.className = 'off';
-  b.onclick = () => send({ mode: m, channels: channels() });
+  b.onclick = () => send({ mode: m, channels: channels(), output: output() });
   el('modes').appendChild(b);
 }
 
-// Changing the channel count while a pattern is active updates it right away.
-el('channels').addEventListener('change', () => {
-  if (curMode !== 0) send({ mode: curMode, channels: channels() });
-});
+// Build the output list to match the server's combined index: E1.31 outputs
+// first, then DDP, in the order /api/outputs lists them.
+fetch('/api/outputs').then(r => r.json()).then(d => {
+  const sel = el('output');
+  let idx = 0;
+  (d.e131 || []).forEach((o, i) => {
+    const opt = document.createElement('option');
+    opt.value = idx++;
+    opt.textContent = `E1.31 #${i + 1} \u2013 universe ${o.universe_start}`;
+    sel.appendChild(opt);
+  });
+  (d.ddp || []).forEach((o, i) => {
+    const opt = document.createElement('option');
+    opt.value = idx++;
+    opt.textContent = `DDP #${i + 1} \u2013 ${o.ip || '(no IP)'}`;
+    sel.appendChild(opt);
+  });
+}).catch(() => {});
+
+// Changing channels or the selected output while a pattern is active updates it right away.
+function reapply() { if (curMode !== 0) send({ mode: curMode, channels: channels(), output: output() }); }
+el('channels').addEventListener('change', reapply);
+el('output').addEventListener('change', reapply);
 
 function poll() {
   fetch('/api/status').then(r => r.json()).then(d => {
@@ -99,9 +120,10 @@ function poll() {
       b.classList.toggle('on', +b.dataset.mode !== 0 && +b.dataset.mode === d.test_mode);
     });
     if (document.activeElement !== el('channels')) el('channels').value = d.test_channels;
-    el('status').textContent = (d.test_mode === 6 && d.test_cycle_label)
-      ? `Cycle: ${d.test_cycle_label} (${d.test_cycle + 1}/${d.test_cycle_total})`
-      : (d.test_mode === 6 ? 'Cycle: no enabled outputs' : '');
+    if (document.activeElement !== el('output'))   el('output').value   = d.test_output;
+    el('status').textContent = (d.test_mode !== 0 && d.test_output >= 0)
+      ? (d.test_output_label || 'Selected output not found')
+      : '';
   }).catch(() => {});
 }
 poll();

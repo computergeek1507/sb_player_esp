@@ -246,7 +246,7 @@ All pins are configurable via the web UI.
 | `/api/sd/format?confirm=yes` | POST: erase the card and format it FAT32 (32 KB clusters). Runs in the background; `/api/status` → `sd_format`: `running` → `ok` / `failed` |
 | `/api/system/status`, `/api/system/info` | GET — minimal FPP-compatible status/info JSON, so xLights' **FPP Connect** (add this board as an "FPP" controller by IP) recognizes it |
 | `/fpp?filename=name.fseq` | POST — raw body (not multipart) upload to `/sequences/`, what FPP Connect's upload actually sends. Same `.part`-and-swap safety as `/api/files` |
-| `/api/test` | `POST {"mode":0-6,"channels":N}` — fill a channel buffer and send it to every enabled output: 0 off, 1-4 solid red/green/blue/white, 5 rainbow, 6 cycle outputs (1s each, first blue, rest red). Overrides playback until mode is 0. Also the **Test** page |
+| `/api/test` | `POST {"mode":0-5,"channels":N,"output":-1\|i}` — fill a channel buffer and send it to every enabled output: 0 off, 1-4 solid red/green/blue/white, 5 rainbow. `output` (default -1 = all) narrows it to one configured output (E1.31 outputs first, then DDP, in `/api/outputs`' order). Overrides playback until mode is 0. Also the **Test** page |
 
 ## License
 
