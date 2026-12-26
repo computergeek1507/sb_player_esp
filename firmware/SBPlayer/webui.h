@@ -38,6 +38,13 @@ extern PlayCommand       gPlayCmd;
 extern volatile bool     gPlayCmdPending;
 extern volatile bool     gRebootPending;
 
+// Test pattern (POST /api/test) - see applyTestPattern() in the .ino.
+// 0 off, 1 red, 2 green, 3 blue, 4 white, 5 rainbow, 6 cycle outputs.
+extern uint8_t  g_testMode;
+extern uint32_t g_testChannels;   // channel buffer the test fills and sends
+extern uint8_t  g_testCycleIdx;   // mode 6: active output (0-based)
+extern char     g_testCycleLabel[40];
+
 // Helper: serialize a JsonDocument directly into an HTTP response stream
 static void _sendJson(AsyncWebServerRequest *req, JsonDocument &doc, int code = 200) {
     AsyncResponseStream *resp = req->beginResponseStream("application/json");
@@ -58,7 +65,7 @@ public:
         _server.addHandler(_ws);
 
         // ── Status ────────────────────────────────────────────────────────────
-        _server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest *req){
+        _server.on("/api/status", HTTP_GET, [this](AsyncWebServerRequest *req){
             JsonDocument doc;
             doc["playing"]       = gStatus.playing;
             doc["frame"]         = gStatus.frame;
@@ -77,11 +84,59 @@ public:
             doc["build"]         = FW_BUILD;
             doc["sd_format"]     = _fmtName();
             doc["trigger"]       = g_trigStatus;
+            doc["test_mode"]         = g_testMode;
+            doc["test_channels"]     = g_testChannels;
+            doc["test_cycle"]        = g_testCycleIdx;
+            doc["test_cycle_label"]  = g_testCycleLabel;
+            {
+                uint8_t enabledOutputs = 0;
+                for (int i = 0; i < _outputs->e131Count; i++) if (_outputs->e131[i].enabled) enabledOutputs++;
+                for (int i = 0; i < _outputs->ddpCount;  i++) if (_outputs->ddp[i].enabled)  enabledOutputs++;
+                doc["test_cycle_total"] = enabledOutputs;
+            }
             _sendJson(req, doc);
         });
 
         // ── Trigger (Test button / GPIO input simulation) ───────────────────────
         _server.on("/api/trigger", HTTP_POST, api_trigger);
+
+        // ── Test pattern ──────────────────────────────────────────────────────
+        // POST /api/test {"mode":0-6,"channels":N} - fills a channel buffer with
+        // a test pattern and sends it to every enabled E1.31/DDP output, the same
+        // way a playing sequence would. Overrides playback until mode is set back
+        // to 0. "channels" (optional) is the buffer size; it must cover an
+        // output's channelStart+channelCount for that output to receive anything.
+        // Modes: 0 off, 1 red, 2 green, 3 blue, 4 white, 5 rainbow,
+        // 6 cycle outputs (1s each; the first enabled output is blue, the rest red).
+        _server.on("/api/test", HTTP_POST,
+            [](AsyncWebServerRequest *req){},
+            nullptr,
+            [this](AsyncWebServerRequest *req, uint8_t *data, size_t len, size_t index, size_t total){
+                JsonDocument doc;
+                if (deserializeJson(doc, data, len)) {
+                    req->send(400, "application/json", "{\"error\":\"parse\"}"); return;
+                }
+                long mode = doc["mode"] | -1L;
+                if (mode < 0 || mode > 6) {
+                    req->send(400, "application/json", "{\"error\":\"mode must be 0-6\"}"); return;
+                }
+                long channels = doc["channels"] | -1L;
+                if (channels >= 0) {
+                    if (channels < 3 || channels > MAX_TEST_CHANNELS) {
+                        char err[64];
+                        snprintf(err, sizeof(err), "{\"error\":\"channels must be 3-%u\"}", MAX_TEST_CHANNELS);
+                        req->send(400, "application/json", err);
+                        return;
+                    }
+                    g_testChannels = (uint32_t)channels;
+                }
+                if (mode != 0 && g_testMode == 0 && gStatus.playing) {
+                    gPlayCmd.stop   = true;
+                    gPlayCmdPending = true;   // let the playback task close the sequence first
+                }
+                g_testMode = (uint8_t)mode;
+                req->send(200, "application/json", "{\"ok\":true}");
+            });
 
         // ── RTC GET ───────────────────────────────────────────────────────────
         _server.on("/api/rtc", HTTP_GET, [this](AsyncWebServerRequest *req){

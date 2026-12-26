@@ -45,6 +45,12 @@ static MultiSync   msync;
 static SbDiscovery discovery;      // UDP + mDNS discovery for SB Show Builder
 char gDeviceName[33] = "sb-player";
 char gMacStr[18]     = {0};
+
+// Test pattern (POST /api/test, webui.h); applied in playbackTask below.
+uint8_t  g_testMode          = 0;
+uint32_t g_testChannels      = 150;   // default: 50 RGB pixels
+uint8_t  g_testCycleIdx      = 0;
+char     g_testCycleLabel[40] = {0};
 static OledDisplay oled;
 static RtcClock    rtcClock;
 static Scheduler   scheduler;
@@ -192,6 +198,102 @@ static void stopPlayback() {
     gStatus.audioPlaying = false;
 }
 
+// ── Test pattern ──────────────────────────────────────────────────────────────
+#define TEST_REFRESH_MS 40     // ~25fps, fast enough to animate and to keep a
+                                // receiver's own data-timeout from blanking it
+#define TEST_CYCLE_MS   1000   // mode 6: ms each output stays lit
+
+static uint32_t s_testCycleTimer = 0;
+
+static void testFillSolid(uint8_t *buf, uint32_t n, uint8_t r, uint8_t g, uint8_t b) {
+    for (uint32_t c = 0; c + 2 < n; c += 3) { buf[c] = r; buf[c + 1] = g; buf[c + 2] = b; }
+}
+
+// Simple full-saturation HSV -> RGB, same as SBPixel16's.
+static void testHsv2rgb(uint8_t h, uint8_t v, uint8_t &r, uint8_t &g, uint8_t &b) {
+    uint8_t region = h / 43;
+    uint8_t rem    = (uint8_t)((h % 43) * 6);
+    uint8_t q = (uint8_t)((uint16_t)v * (255 - rem) >> 8);
+    uint8_t t = (uint8_t)((uint16_t)v * rem >> 8);
+    switch (region) {
+        case 0: r = v; g = t; b = 0; break;
+        case 1: r = q; g = v; b = 0; break;
+        case 2: r = 0; g = v; b = t; break;
+        case 3: r = 0; g = q; b = v; break;
+        case 4: r = t; g = 0; b = v; break;
+        default:r = v; g = 0; b = q; break;
+    }
+}
+
+static void testFillRainbow(uint8_t *buf, uint32_t n) {
+    static uint8_t hue = 0;
+    for (uint32_t c = 0; c + 2 < n; c += 3) {
+        uint8_t r, g, b;
+        testHsv2rgb((uint8_t)(hue + (c / 3) * 8), 200, r, g, b);
+        buf[c] = r; buf[c + 1] = g; buf[c + 2] = b;
+    }
+    hue++;
+}
+
+// Mode 6: light one enabled output at a time for TEST_CYCLE_MS, cycling through
+// all of them (E1.31 outputs, then DDP outputs, in their configured order). The
+// first one is blue, every other one red, so it's always identifiable at a glance.
+static void testFillCycle(uint8_t *buf, uint32_t n) {
+    memset(buf, 0, n);
+    uint8_t enabledCount = 0;
+    for (int i = 0; i < outputs.e131Count; i++) if (outputs.e131[i].enabled) enabledCount++;
+    for (int i = 0; i < outputs.ddpCount;  i++) if (outputs.ddp[i].enabled)  enabledCount++;
+    if (enabledCount == 0) { g_testCycleLabel[0] = 0; return; }
+
+    uint32_t now = millis();
+    if (now - s_testCycleTimer >= TEST_CYCLE_MS) {
+        s_testCycleTimer = now;
+        g_testCycleIdx = (g_testCycleIdx + 1) % enabledCount;
+    }
+
+    uint8_t  idx = 0;
+    uint32_t chStart = 0, chCount = 0;
+    for (int i = 0; i < outputs.e131Count; i++) {
+        if (!outputs.e131[i].enabled) continue;
+        if (idx == g_testCycleIdx) {
+            chStart = outputs.e131[i].channelStart;
+            chCount = outputs.e131[i].channelCount;
+            snprintf(g_testCycleLabel, sizeof(g_testCycleLabel),
+                     "E1.31 universe %u", outputs.e131[i].universeStart);
+        }
+        idx++;
+    }
+    for (int i = 0; i < outputs.ddpCount; i++) {
+        if (!outputs.ddp[i].enabled) continue;
+        if (idx == g_testCycleIdx) {
+            chStart = outputs.ddp[i].channelStart;
+            chCount = outputs.ddp[i].channelCount;
+            snprintf(g_testCycleLabel, sizeof(g_testCycleLabel), "DDP %s", outputs.ddp[i].ip);
+        }
+        idx++;
+    }
+    if (chStart >= n) return;
+    uint32_t count = (chCount == 0 || chStart + chCount > n) ? (n - chStart) : chCount;
+    uint8_t r = (g_testCycleIdx == 0) ? 0 : 255, b = (g_testCycleIdx == 0) ? 255 : 0;
+    for (uint32_t c = 0; c + 2 < count; c += 3) {
+        buf[chStart + c + 0] = r;
+        buf[chStart + c + 1] = 0;
+        buf[chStart + c + 2] = b;
+    }
+}
+
+static void applyTestPattern(uint8_t *buf, uint32_t n) {
+    switch (g_testMode) {
+        case 1: testFillSolid(buf, n, 255, 0, 0);     break;
+        case 2: testFillSolid(buf, n, 0, 255, 0);     break;
+        case 3: testFillSolid(buf, n, 0, 0, 255);     break;
+        case 4: testFillSolid(buf, n, 255, 255, 255); break;
+        case 5: testFillRainbow(buf, n);              break;
+        case 6: testFillCycle(buf, n);                break;
+        default: memset(buf, 0, n);                   break;
+    }
+}
+
 // ── Playback task (core 0) ────────────────────────────────────────────────────
 static void playbackTask(void *) {
     TickType_t lastWake  = xTaskGetTickCount();
@@ -212,6 +314,35 @@ static void playbackTask(void *) {
                     xQueueSend(seqDoneQueue, &failed, 0);
                 }
             }
+        }
+
+        static uint8_t s_prevTestMode = 0;
+        if (g_testMode != s_prevTestMode) {
+            if (g_testMode == 6) { g_testCycleIdx = 0; s_testCycleTimer = millis(); }
+            s_prevTestMode = g_testMode;
+        }
+        if (g_testMode != 0) {
+            if (g_testChannels > frameBufSz) {
+                free(frameBuf);
+                frameBuf   = (uint8_t*)malloc(g_testChannels);
+                frameBufSz = g_testChannels;
+            }
+            if (frameBuf) {
+                applyTestPattern(frameBuf, g_testChannels);
+                for (int i = 0; i < outputs.e131Count; i++) {
+                    E131OutCfg &o = outputs.e131[i];
+                    if (o.enabled)
+                        e131Senders[i].sendFrame(frameBuf, g_testChannels, o.channelStart, o.channelCount);
+                }
+                for (int i = 0; i < outputs.ddpCount; i++) {
+                    DDPOutCfg &o = outputs.ddp[i];
+                    if (o.enabled)
+                        ddpSenders[i].sendFrame(frameBuf, g_testChannels, o.channelStart, o.channelCount);
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(TEST_REFRESH_MS));
+            lastWake = xTaskGetTickCount();
+            continue;
         }
 
         if (!gStatus.playing) {

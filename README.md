@@ -236,6 +236,7 @@ All pins are configurable via the web UI.
 | `/schedule.html` | Time-based schedule editor |
 | `/sd.html` | SD card: space, every file with sequence details (length, frames, FPS, channels, audio, why a sequence won't play), delete, FAT32 format |
 | `/inputs.html` | Trigger input configuration |
+| `/test.html` | Test patterns sent straight to the configured outputs, no sequence needed |
 | `/ota.html` | OTA firmware update |
 | `/api/status` | JSON playback status (also pushed via WebSocket `/ws`) |
 | `/api/trigger?input=1\|2` | `POST` — fire a trigger input as if it closed |
@@ -245,6 +246,7 @@ All pins are configurable via the web UI.
 | `/api/sd/format?confirm=yes` | POST: erase the card and format it FAT32 (32 KB clusters). Runs in the background; `/api/status` → `sd_format`: `running` → `ok` / `failed` |
 | `/api/system/status`, `/api/system/info` | GET — minimal FPP-compatible status/info JSON, so xLights' **FPP Connect** (add this board as an "FPP" controller by IP) recognizes it |
 | `/fpp?filename=name.fseq` | POST — raw body (not multipart) upload to `/sequences/`, what FPP Connect's upload actually sends. Same `.part`-and-swap safety as `/api/files` |
+| `/api/test` | `POST {"mode":0-6,"channels":N}` — fill a channel buffer and send it to every enabled output: 0 off, 1-4 solid red/green/blue/white, 5 rainbow, 6 cycle outputs (1s each, first blue, rest red). Overrides playback until mode is 0. Also the **Test** page |
 
 ## License
 

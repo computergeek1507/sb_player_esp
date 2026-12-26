@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SB Player – Test</title>
+<style>
+  body{font-family:sans-serif;margin:0;background:#111;color:#eee;padding:16px}
+  h1{margin:0 0 16px;font-size:1.4rem;color:#4af}
+  h2{font-size:1rem;color:#4af;margin:20px 0 8px}
+  nav a{color:#4af;margin-right:16px;text-decoration:none;font-size:.9rem}
+  .card{background:#1e1e1e;border-radius:8px;padding:16px;margin-bottom:16px;max-width:560px}
+  .modes{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:.6em}
+  button{padding:.6em .8em;background:#223;color:#eee;border:2px solid transparent;
+         border-radius:6px;cursor:pointer;font-size:.95em;font-weight:bold}
+  button.on{border-color:#4af;background:#4af;color:#000}
+  button.off{background:#733;color:#fff}
+  .row{display:flex;align-items:center;gap:.8em;flex-wrap:wrap;margin-top:.8em}
+  input[type=number]{width:100px}
+  input,select{background:#222;color:#eee;border:1px solid #444;padding:4px 6px;border-radius:4px}
+  .hint{font-size:.85em;color:#888;margin-top:.8em}
+  #status{margin-top:1em;font-size:.9em;min-height:1.2em;color:#4af}
+</style>
+</head>
+<body>
+<h1>SB Player &ndash; Test</h1>
+<nav>
+  <a href="/">Dashboard</a>
+  <a href="/config.html">Config</a>
+  <a href="/outputs.html">Outputs</a>
+  <a href="/sequences.html">Sequences</a>
+  <a href="/playlists.html">Playlists</a>
+  <a href="/schedule.html">Schedule</a>
+  <a href="/sd.html">SD Card</a>
+  <a href="/inputs.html">Inputs</a>
+  <a href="/test.html">Test</a>
+  <a href="/ota.html">OTA</a>
+</nav>
+
+<div class="card">
+  <h2>Test pattern</h2>
+  <div class="modes" id="modes"></div>
+  <div class="row">
+    <span>Channels</span>
+    <input type="number" id="channels" min="3" max="16384" value="150">
+  </div>
+  <div class="hint">Sends a test pattern to every enabled E1.31/DDP output on the
+    <a href="/outputs.html" style="color:#4af">Outputs</a> page, the same way a playing sequence
+    would &mdash; no SD card or sequence needed. Overrides playback until turned off.
+    <b>Channels</b> is the size of the buffer being filled; raise it to cover your
+    outputs' channel ranges, or they won't receive anything.
+    <b>Cycle Outputs</b> lights one enabled output at a time, 1s each (E1.31 first, then
+    DDP, in the order they're listed on the Outputs page) &mdash; the first one blue,
+    every other one red, so you can tell which physical destination each output
+    entry actually reaches.</div>
+</div>
+
+<div id="status"></div>
+
+<script>
+const MODES = [
+  [0, 'OFF'], [1, 'RED'], [2, 'GREEN'], [3, 'BLUE'],
+  [4, 'WHITE'], [5, 'RAINBOW'], [6, 'CYCLE OUTPUTS'],
+];
+let curMode = 0;
+
+function el(id) { return document.getElementById(id); }
+
+function send(body) {
+  return fetch('/api/test', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })
+    .then(r => r.json().then(j => {
+      if (!r.ok) throw new Error(j.error || r.status);
+      el('status').textContent = '';
+      poll();
+    }))
+    .catch(e => { el('status').textContent = 'Failed: ' + e.message; });
+}
+
+function channels() { return Number(el('channels').value) || 150; }
+
+for (const [m, name] of MODES) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.dataset.mode = m;
+  if (m === 0) b.className = 'off';
+  b.onclick = () => send({ mode: m, channels: channels() });
+  el('modes').appendChild(b);
+}
+
+// Changing the channel count while a pattern is active updates it right away.
+el('channels').addEventListener('change', () => {
+  if (curMode !== 0) send({ mode: curMode, channels: channels() });
+});
+
+function poll() {
+  fetch('/api/status').then(r => r.json()).then(d => {
+    curMode = d.test_mode;
+    document.querySelectorAll('#modes button').forEach(b => {
+      b.classList.toggle('on', +b.dataset.mode !== 0 && +b.dataset.mode === d.test_mode);
+    });
+    if (document.activeElement !== el('channels')) el('channels').value = d.test_channels;
+    el('status').textContent = (d.test_mode === 6 && d.test_cycle_label)
+      ? `Cycle: ${d.test_cycle_label} (${d.test_cycle + 1}/${d.test_cycle_total})`
+      : (d.test_mode === 6 ? 'Cycle: no enabled outputs' : '');
+  }).catch(() => {});
+}
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

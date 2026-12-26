@@ -29,6 +29,7 @@ struct TriggerCfg {
 
 #define MAX_E131_OUTPUTS 8
 #define MAX_DDP_OUTPUTS  8
+#define MAX_TEST_CHANNELS 16384  // POST /api/test: largest "channels" the test pattern will fill
 
 // ── Per-output configs ────────────────────────────────────────────────────────
 
